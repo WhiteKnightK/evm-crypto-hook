@@ -108,20 +108,29 @@ type CryptoOrder struct {
 	UpdatedAt             int64                `json:"updated_at"`
 }
 
+type BelowThresholdChainInfo struct {
+	ChainID        int64  `json:"chain_id"`
+	Network        string `json:"network"`
+	TokenSymbol    string `json:"token_symbol"`
+	AccumulatedUSD string `json:"accumulated_usd"`
+	MinSweepUSD    string `json:"min_sweep_usd"`
+}
+
 type SettlementCheckResult struct {
-	Outcome           string               `json:"outcome"`
-	Enough            bool                 `json:"enough"`
-	JustPaid          bool                 `json:"just_paid"`
-	BaseAmountUSD     string               `json:"base_amount_usd"`
-	DetectedTotalUSD  string               `json:"detected_total_usd"`
-	ConfirmedTotalUSD string               `json:"confirmed_total_usd"`
-	UnconfirmedUSD    string               `json:"unconfirmed_total_usd"`
-	ShortfallUSD      string               `json:"shortfall_usd"`
-	OverpaidUSD       string               `json:"overpaid_usd"`
-	ConfirmedCount    int                  `json:"confirmed_count"`
-	ConfirmingCount   int                  `json:"confirming_count"`
-	RiskBlockedCount  int                  `json:"risk_blocked_count"`
-	Deposits          []CryptoOrderDeposit `json:"deposits"`
+	Outcome           string                    `json:"outcome"`
+	Enough            bool                      `json:"enough"`
+	JustPaid          bool                      `json:"just_paid"`
+	BaseAmountUSD     string                    `json:"base_amount_usd"`
+	DetectedTotalUSD  string                    `json:"detected_total_usd"`
+	ConfirmedTotalUSD string                    `json:"confirmed_total_usd"`
+	UnconfirmedUSD    string                    `json:"unconfirmed_total_usd"`
+	ShortfallUSD      string                    `json:"shortfall_usd"`
+	OverpaidUSD       string                    `json:"overpaid_usd"`
+	ConfirmedCount    int                       `json:"confirmed_count"`
+	ConfirmingCount   int                       `json:"confirming_count"`
+	RiskBlockedCount  int                       `json:"risk_blocked_count"`
+	BelowThreshold    []BelowThresholdChainInfo `json:"below_threshold,omitempty"`
+	Deposits          []CryptoOrderDeposit      `json:"deposits"`
 }
 
 type Store struct {
@@ -237,6 +246,9 @@ func OpenStore(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	_, _ = db.Exec(`ALTER TABLE crypto_orders ADD COLUMN overpaid_usd TEXT NOT NULL DEFAULT '0.00'`)
+	_, _ = db.Exec(`ALTER TABLE crypto_order_deposits ADD COLUMN gas_topup_tx_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE crypto_order_deposits ADD COLUMN gas_quote_meta TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE crypto_order_deposits ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`)
 
 	s := &Store{db: db}
 	if err := s.seedDefaultsFromEnv(); err != nil {
@@ -575,7 +587,7 @@ func (s *Store) getOrderByMerchantNoLocked(merchantOrderNo string) (CryptoOrder,
 	return ord, true
 }
 
-// 【功能】加载订单关联的多链存款明细并计算累计检测金额、已确认金额、待补差额与超付金额
+// 【功能】加载订单关联的多链存款明细并按各链最低归集门槛计算有效确认总额、待补差额与超付金额
 func (s *Store) populateOrderDepositsLocked(ord *CryptoOrder) {
 	deposits := s.listDepositsByOrderIDLocked(ord.OrderID)
 	ord.Deposits = deposits
@@ -583,8 +595,13 @@ func (s *Store) populateOrderDepositsLocked(ord *CryptoOrder) {
 
 	baseUSD, _ := decimal.NewFromString(ord.BaseAmountUSD)
 	detectedTotal := decimal.Zero
-	confirmedTotal := decimal.Zero
 	unconfirmedTotal := decimal.Zero
+
+	type chainTokBucket struct {
+		chainID int64
+		sum     decimal.Decimal
+	}
+	confirmedBuckets := make(map[string]*chainTokBucket)
 
 	for _, dep := range deposits {
 		if dep.RiskStatus != "allow" || dep.Status == "failed" || dep.Status == "risk_blocked" {
@@ -596,9 +613,30 @@ func (s *Store) populateOrderDepositsLocked(ord *CryptoOrder) {
 		}
 		detectedTotal = detectedTotal.Add(amt)
 		if dep.Status == "confirmed" || dep.Status == "settled" {
-			confirmedTotal = confirmedTotal.Add(amt)
+			key := fmt.Sprintf("%d:%s", dep.ChainID, strings.ToLower(dep.TokenAddress))
+			b, exists := confirmedBuckets[key]
+			if !exists {
+				b = &chainTokBucket{chainID: dep.ChainID, sum: decimal.Zero}
+				confirmedBuckets[key] = b
+			}
+			b.sum = b.sum.Add(amt)
 		} else if dep.Status == "detected" {
 			unconfirmedTotal = unconfirmedTotal.Add(amt)
+		}
+	}
+
+	confirmedTotal := decimal.Zero
+	for _, b := range confirmedBuckets {
+		minSweep := decimal.Zero
+		if ord.Mode == string(ModeHDXPub) {
+			if ch, ok := FindBuiltinChain(b.chainID); ok && ch.MinSweepUSD != "" {
+				if parsed, err := decimal.NewFromString(ch.MinSweepUSD); err == nil && parsed.IsPositive() {
+					minSweep = parsed
+				}
+			}
+		}
+		if b.sum.GreaterThanOrEqual(minSweep) {
+			confirmedTotal = confirmedTotal.Add(b.sum)
 		}
 	}
 
@@ -1151,6 +1189,14 @@ func (s *Store) ConfirmOrderSettlement(merchantOrderNo string) (CryptoOrder, Set
 	confirmedCount := 0
 	confirmingCount := 0
 	riskBlockedCount := 0
+	type bucketAgg struct {
+		chainID     int64
+		network     string
+		tokenSymbol string
+		total       decimal.Decimal
+	}
+	bucketMap := make(map[string]*bucketAgg)
+	var bucketOrder []string
 	for _, dep := range updated.Deposits {
 		if dep.RiskStatus != "allow" || dep.Status == "risk_blocked" {
 			riskBlockedCount++
@@ -1161,11 +1207,43 @@ func (s *Store) ConfirmOrderSettlement(merchantOrderNo string) (CryptoOrder, Set
 		} else if dep.Status == "detected" {
 			confirmingCount++
 		}
+		if dep.Status == "confirmed" || dep.Status == "detected" {
+			amt, err := decimal.NewFromString(dep.AmountUSD)
+			if err == nil && amt.IsPositive() {
+				key := fmt.Sprintf("%d:%s", dep.ChainID, strings.ToUpper(dep.TokenSymbol))
+				b, ok := bucketMap[key]
+				if !ok {
+					b = &bucketAgg{chainID: dep.ChainID, network: dep.Network, tokenSymbol: dep.TokenSymbol, total: decimal.Zero}
+					bucketMap[key] = b
+					bucketOrder = append(bucketOrder, key)
+				}
+				b.total = b.total.Add(amt)
+			}
+		}
+	}
+
+	var belowList []BelowThresholdChainInfo
+	if updated.Mode == string(ModeHDXPub) {
+		for _, k := range bucketOrder {
+			b := bucketMap[k]
+			if ch, ok := FindBuiltinChain(b.chainID); ok && ch.MinSweepUSD != "" {
+				if minSweep, err := decimal.NewFromString(ch.MinSweepUSD); err == nil && b.total.LessThan(minSweep) {
+					belowList = append(belowList, BelowThresholdChainInfo{
+						ChainID:        b.chainID,
+						Network:        b.network,
+						TokenSymbol:    b.tokenSymbol,
+						AccumulatedUSD: b.total.StringFixed(2),
+						MinSweepUSD:    minSweep.StringFixed(2),
+					})
+				}
+			}
+		}
 	}
 
 	overpaidDec, _ := decimal.NewFromString(updated.OverpaidUSD)
 	confirmedDec, _ := decimal.NewFromString(updated.ConfirmedTotalUSD)
 	unconfirmedDec, _ := decimal.NewFromString(updated.UnconfirmedTotalUSD)
+	detectedDec, _ := decimal.NewFromString(updated.DetectedTotalUSD)
 
 	outcome := "awaiting_transfer"
 	enough := updated.Status == "paid"
@@ -1177,7 +1255,7 @@ func (s *Store) ConfirmOrderSettlement(merchantOrderNo string) (CryptoOrder, Set
 		}
 	} else if confirmingCount > 0 && unconfirmedDec.IsPositive() {
 		outcome = "confirming"
-	} else if confirmedDec.IsPositive() {
+	} else if confirmedDec.IsPositive() || (len(belowList) > 0 && detectedDec.IsPositive()) {
 		outcome = "underpaid"
 	} else if riskBlockedCount > 0 {
 		outcome = "risk_blocked"
@@ -1196,6 +1274,7 @@ func (s *Store) ConfirmOrderSettlement(merchantOrderNo string) (CryptoOrder, Set
 		ConfirmedCount:    confirmedCount,
 		ConfirmingCount:   confirmingCount,
 		RiskBlockedCount:  riskBlockedCount,
+		BelowThreshold:    belowList,
 		Deposits:          updated.Deposits,
 	}
 	return updated, res, nil
@@ -1408,29 +1487,55 @@ func (s *Store) MarkWebhookAttempt(orderID string, delivered bool) {
 type SweepTargetBucket struct {
 	OrderID          string
 	MerchantOrderNo  string
+	NotifyURL        string
 	DerivationIndex  int
 	DepositAddress   string
 	ChainID          int64
 	Network          string
 	TokenSymbol      string
 	TokenAddress     string
+	TotalUSD         string
+	SweepStatus      string
+	SweepTxHash      string
+	GasTopupTxHash   string
+	GasQuoteMeta     string
 	GasTopupAttempts int
 }
 
-// 【功能】按（子地址 + 链 + 代币合约）维度聚合所有已结算待归集的 HD 多链收款桶
+// 【功能】按（子地址 + 链 + 代币合约）维度聚合所有已达标结算待归集或归集在途的 HD 多链收款桶
 func (s *Store) ListSweepableBuckets() ([]SweepTargetBucket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT order_id, merchant_order_no, derivation_index, deposit_address,
-		        chain_id, network, token_symbol, token_address, MAX(gas_topup_attempts)
-		 FROM crypto_order_deposits
-		 WHERE derivation_index >= 0
+
+	retryCutoff := time.Now().Unix() - 60
+	_, _ = s.db.Exec(
+		`UPDATE crypto_order_deposits
+		 SET sweep_status = 'ready_to_sweep',
+		     gas_topup_tx_hash = '',
+		     gas_quote_meta = '',
+		     gas_topup_attempts = CASE WHEN gas_topup_attempts >= 5 THEN 0 ELSE gas_topup_attempts END,
+		     last_error = '',
+		     updated_at = ?
+		 WHERE status = 'settled'
 		   AND risk_status = 'allow'
-		   AND status = 'settled'
-		   AND sweep_status IN ('ready_to_sweep', 'gas_topped_up')
-		 GROUP BY order_id, chain_id, LOWER(token_address)
-		 ORDER BY MIN(updated_at) ASC`,
+		   AND sweep_status = 'sweep_failed'
+		   AND updated_at <= ?`,
+		time.Now().Unix(), retryCutoff,
+	)
+
+	rows, err := s.db.Query(
+		`SELECT d.order_id, d.merchant_order_no, COALESCE(o.notify_url, ''), d.derivation_index, d.deposit_address,
+		        d.chain_id, d.network, d.token_symbol, d.token_address,
+		        SUM(CAST(d.amount_usd AS REAL)),
+		        MAX(d.sweep_status), MAX(d.sweep_tx_hash), MAX(d.gas_topup_tx_hash), MAX(d.gas_quote_meta), MAX(d.gas_topup_attempts)
+		 FROM crypto_order_deposits d
+		 LEFT JOIN crypto_orders o ON o.order_id = d.order_id
+		 WHERE d.derivation_index >= 0
+		   AND d.risk_status = 'allow'
+		   AND d.status = 'settled'
+		   AND d.sweep_status IN ('ready_to_sweep', 'gas_topped_up', 'sweeping_gas', 'sweeping_transfer')
+		 GROUP BY d.order_id, d.chain_id, LOWER(d.token_address)
+		 ORDER BY CASE WHEN MAX(d.sweep_status) IN ('sweeping_gas', 'gas_topped_up', 'sweeping_transfer') THEN 0 ELSE 1 END, MIN(d.updated_at) ASC`,
 	)
 	if err != nil {
 		return nil, err
@@ -1439,34 +1544,60 @@ func (s *Store) ListSweepableBuckets() ([]SweepTargetBucket, error) {
 	var out []SweepTargetBucket
 	for rows.Next() {
 		var b SweepTargetBucket
+		var sumFloat float64
 		if err := rows.Scan(
-			&b.OrderID, &b.MerchantOrderNo, &b.DerivationIndex, &b.DepositAddress,
-			&b.ChainID, &b.Network, &b.TokenSymbol, &b.TokenAddress, &b.GasTopupAttempts,
+			&b.OrderID, &b.MerchantOrderNo, &b.NotifyURL, &b.DerivationIndex, &b.DepositAddress,
+			&b.ChainID, &b.Network, &b.TokenSymbol, &b.TokenAddress,
+			&sumFloat,
+			&b.SweepStatus, &b.SweepTxHash, &b.GasTopupTxHash, &b.GasQuoteMeta, &b.GasTopupAttempts,
 		); err == nil {
+			b.TotalUSD = decimal.NewFromFloat(sumFloat).Round(2).StringFixed(2)
 			out = append(out, b)
 		}
 	}
 	return out, nil
 }
 
-// 【功能】更新指定（订单 + 链 + 代币合约）收款桶的补 Gas 或归集完成状态，并同步父订单归集总状态
-func (s *Store) UpdateBucketSweepState(orderID string, chainID int64, tokenAddress, sweepStatus, sweepTxHash string, incGasAttempt bool) {
+type BucketSweepUpdate struct {
+	SweepStatus    string
+	SweepTxHash    string
+	GasTopupTxHash string
+	GasQuoteMeta   string
+	LastError      string
+	IncGasAttempt  bool
+	ClearGasMeta   bool
+}
+
+// 【功能】更新指定（订单 + 链 + 代币合约）收款桶的同链/跨链补 Gas 或归集完成状态并同步父订单归集总状态
+func (s *Store) UpdateBucketSweepDetail(orderID string, chainID int64, tokenAddress string, upd BucketSweepUpdate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
 	inc := 0
-	if incGasAttempt {
+	if upd.IncGasAttempt {
 		inc = 1
+	}
+	clearMeta := 0
+	if upd.ClearGasMeta {
+		clearMeta = 1
 	}
 	_, _ = s.db.Exec(
 		`UPDATE crypto_order_deposits
 		 SET sweep_status = ?,
 		     sweep_tx_hash = CASE WHEN ? != '' THEN ? ELSE sweep_tx_hash END,
+		     gas_topup_tx_hash = CASE WHEN ? = 1 THEN '' WHEN ? != '' THEN ? ELSE gas_topup_tx_hash END,
+		     gas_quote_meta = CASE WHEN ? = 1 THEN '' WHEN ? != '' THEN ? ELSE gas_quote_meta END,
+		     last_error = ?,
 		     gas_topup_attempts = gas_topup_attempts + ?,
 		     updated_at = ?
 		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
-		   AND status = 'settled' AND sweep_status IN ('ready_to_sweep', 'gas_topped_up')`,
-		sweepStatus, sweepTxHash, sweepTxHash, inc, now, orderID, chainID, tokenAddress,
+		   AND status = 'settled' AND sweep_status != 'swept'`,
+		upd.SweepStatus,
+		upd.SweepTxHash, upd.SweepTxHash,
+		clearMeta, upd.GasTopupTxHash, upd.GasTopupTxHash,
+		clearMeta, upd.GasQuoteMeta, upd.GasQuoteMeta,
+		upd.LastError,
+		inc, now, orderID, chainID, tokenAddress,
 	)
 
 	var remaining int
@@ -1476,10 +1607,10 @@ func (s *Store) UpdateBucketSweepState(orderID string, chainID int64, tokenAddre
 		orderID,
 	).Scan(&remaining)
 
-	orderSweep := sweepStatus
-	if remaining == 0 && sweepStatus == "swept" {
+	orderSweep := upd.SweepStatus
+	if remaining == 0 && upd.SweepStatus == "swept" {
 		orderSweep = "swept"
-	} else if remaining > 0 && sweepStatus == "swept" {
+	} else if remaining > 0 && upd.SweepStatus == "swept" {
 		orderSweep = "ready_to_sweep"
 	}
 	_, _ = s.db.Exec(
@@ -1489,8 +1620,17 @@ func (s *Store) UpdateBucketSweepState(orderID string, chainID int64, tokenAddre
 		     gas_topup_attempts = gas_topup_attempts + ?,
 		     updated_at = ?
 		 WHERE order_id = ?`,
-		orderSweep, sweepTxHash, sweepTxHash, inc, now, orderID,
+		orderSweep, upd.SweepTxHash, upd.SweepTxHash, inc, now, orderID,
 	)
+}
+
+// 【功能】兼容简版收款桶归集状态更新入口
+func (s *Store) UpdateBucketSweepState(orderID string, chainID int64, tokenAddress, sweepStatus, sweepTxHash string, incGasAttempt bool) {
+	s.UpdateBucketSweepDetail(orderID, chainID, tokenAddress, BucketSweepUpdate{
+		SweepStatus:   sweepStatus,
+		SweepTxHash:   sweepTxHash,
+		IncGasAttempt: incGasAttempt,
+	})
 }
 
 // 【功能】读取指定链上次扫描完成的区块高度游标

@@ -39,6 +39,7 @@ func NewServer(store *Store, engine *Engine, apiKey string) *Server {
 	s.mux.HandleFunc("GET /api/v1/admin/config", s.requireAuth(s.handleGetConfig))
 	s.mux.HandleFunc("PUT /api/v1/admin/config", s.requireAuth(s.handleUpdateConfig))
 	s.mux.HandleFunc("GET /api/v1/admin/deposits", s.requireAuth(s.handleAdminDeposits))
+	s.mux.HandleFunc("GET /api/v1/admin/hot-wallet", s.requireAuth(s.handleAdminHotWallet))
 	s.mux.HandleFunc("POST /api/v1/admin/sweep", s.requireAuth(s.handleAdminSweep))
 	return s
 }
@@ -317,6 +318,17 @@ func (s *Server) handleAdminDeposits(w http.ResponseWriter, r *http.Request) {
 		"pending_sweep_cnt": len(buckets),
 		"buckets":           buckets,
 	})
+}
+
+// 【功能】查看 Base 主热钱包实时原生 ETH 余额与全链待归集概览
+func (s *Server) handleAdminHotWallet(w http.ResponseWriter, r *http.Request) {
+	info := map[string]any{}
+	if s.engine != nil {
+		info = s.engine.InspectBaseHotWallet(r.Context())
+	}
+	buckets, _ := s.store.ListSweepableBuckets()
+	info["pending_sweep_cnt"] = len(buckets)
+	writeJSON(w, http.StatusOK, info)
 }
 
 // 【功能】手动触发一次全链待归集子地址稳定币归集任务

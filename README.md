@@ -19,7 +19,7 @@
    - **结算/归集时统一校验金额够不够**（`POST /api/v1/orders/{merchantOrderNo}/confirm`）：
      - **少付（`underpaid`）**：已有分笔资金永久挂账不作废，精准返回还差多少 `shortfall_usd` 提示买家继续补转；
      - **足额或多付（`paid` / `paid_overpaid`）**：立即核销订单并推送签名 Webhook，同时精确计算并记录多付金额 `overpaid_usd`，方便前端提示买家联系管理员退差；
-     - **按链分桶自动归集**：挂载 `scrypt-aes256gcm` 加密 Keystore 与热钱包后，自动按 `(order_id, chain_id, token_address)` 精准补差额原生 Gas（内置 Arbitrum 与 OP Stack L1 数据费估算）并全额归集至主金库 `TREASURY_ADDRESS`。
+     - **单链 Base 热钱包全链自动跨链补 Gas 归集**：只需在 **Base (Chain 8453)** 网络向补 Gas 热钱包转入少量原生 ETH（无需在 BSC / Polygon / Arbitrum / OP / Avalanche / Linea / Ethereum 分别准备 Gas），系统归集时会自动用 Base ETH 跨链直补目标子钱包所需原生 Gas、完成稳定币归集并自动回收多余残余 Gas；当 Base 热钱包缺 ETH 时自动推送 `hot_gas.low` 签名告警。
 3. **内置安全与防重放设计**：
    - `(chain_id, tx_hash, log_index)` SQLite 唯一约束硬防重放；
    - 内置 **本地黑名单 + OFAC SDN 制裁名单 + GoPlus Security 恶意地址库** 风控筛查（外部接口超时自动 fail-open，绝不误杀正常买家）；

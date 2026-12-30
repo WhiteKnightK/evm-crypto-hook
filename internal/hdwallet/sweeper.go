@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	// [原注释] ERC20TransferTopic 是 keccak256("Transfer(address,address,uint256)")。
 	ERC20TransferTopic = crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
 	Multicall3Address  = common.HexToAddress("0xcA11bde05977b3631167028862bE2a173976CA11")
 
@@ -30,6 +31,7 @@ var (
 	ErrInvalidSweepRequest   = errors.New("hdwallet: invalid sweep request")
 )
 
+// InsufficientHotGasError wraps ErrInsufficientHotGas and exposes the child address native Wei balance and deficit.
 type InsufficientHotGasError struct {
 	ChainID    int64
 	ChildHas   *big.Int
@@ -52,14 +54,15 @@ func (e *InsufficientHotGasError) Unwrap() error {
 }
 
 const (
-	DefaultMaxGasTopupAttempts     = 5
-	DefaultGasBufferPercent        = 120
+	DefaultMaxGasTopupAttempts = 5
+	DefaultGasBufferPercent    = 120
 	defaultERC20TransferGas        = uint64(85000)
 	nativeTransferGasLimit         = uint64(21000)
 	arbitrumNativeTransferGasFloor = uint64(250000)
-	minOPStackL1ReserveWei         = int64(20_000_000_000_000)
+	minOPStackL1ReserveWei     = int64(20_000_000_000_000) // 0.00002 ETH floor for OP Stack L1 data fee
 )
 
+// SweepRPC abstracts the minimal Ethereum JSON-RPC surface required for on-demand gas top-up and sweeping.
 type SweepRPC interface {
 	BalanceAt(ctx context.Context, account common.Address, blockNumber *big.Int) (*big.Int, error)
 	PendingNonceAt(ctx context.Context, account common.Address) (uint64, error)
@@ -69,6 +72,7 @@ type SweepRPC interface {
 	CallContract(ctx context.Context, msg ethereum.CallMsg, blockNumber *big.Int) ([]byte, error)
 }
 
+// SweepRequest describes a single ERC-20 sweep from a derived child deposit address to a fixed treasury.
 type SweepRequest struct {
 	ChainID         int64
 	TokenAddress    common.Address
@@ -79,6 +83,7 @@ type SweepRequest struct {
 	MaxGasTopups    int
 }
 
+// SweepResult captures whether a gas top-up or the actual ERC-20 sweep transaction was broadcast.
 type SweepResult struct {
 	Action         string
 	GasTopupTxHash common.Hash
@@ -86,6 +91,7 @@ type SweepResult struct {
 	SweepTxHash    common.Hash
 }
 
+// ParsedTransferLog represents a decoded ERC-20 Transfer(from, to, value) log.
 type ParsedTransferLog struct {
 	TokenAddress common.Address
 	From         common.Address
@@ -111,7 +117,6 @@ func EncodeERC20Transfer(to common.Address, amount *big.Int) []byte {
 // 【功能】构造标准 ERC-20 balanceOf(address) 只读调用数据
 func EncodeERC20BalanceOf(owner common.Address) []byte {
 	data := make([]byte, 4+32)
-	copy(data[0:4], erc20TransferSelector)
 	copy(data[0:4], erc20BalanceOfSelector)
 	copy(data[4+12:4+32], owner.Bytes())
 	return data
@@ -143,7 +148,7 @@ func ReadERC20Balance(ctx context.Context, rpc SweepRPC, token, owner common.Add
 	return ReadERC20BalanceAt(ctx, rpc, token, owner, nil)
 }
 
-// 【功能】查询任意地址在指定区块高度上的 ERC-20 代币余额
+// 【功能】查询任意地址在指定区块高度（nil 为最新块）上的 ERC-20 代币余额
 func ReadERC20BalanceAt(ctx context.Context, rpc SweepRPC, token, owner common.Address, blockNumber *big.Int) (*big.Int, error) {
 	raw, err := rpc.CallContract(ctx, ethereum.CallMsg{
 		To:   &token,
@@ -158,6 +163,7 @@ func ReadERC20BalanceAt(ctx context.Context, rpc SweepRPC, token, owner common.A
 	return new(big.Int).SetBytes(raw), nil
 }
 
+// 【功能】描述单笔待批量查询的 ERC-20 代币与持有地址组合
 type ERC20BalanceQuery struct {
 	Token common.Address
 	Owner common.Address
@@ -199,7 +205,7 @@ func EncodeMulticall3BalanceBatch(queries []ERC20BalanceQuery) ([]byte, error) {
 	return multicall3ABI.Pack("aggregate3", calls)
 }
 
-// 【功能】通过标准 Multicall3 单次 eth_call 批量查询多组 ERC-20 余额
+// 【功能】通过标准 Multicall3 单次 eth_call 批量查询多组 ERC-20 余额，并在节点或目标链不支持时自动降级为单笔查询
 func ReadERC20BalancesBatch(ctx context.Context, rpc SweepRPC, queries []ERC20BalanceQuery) ([]*big.Int, error) {
 	if len(queries) == 0 {
 		return nil, nil
@@ -471,7 +477,7 @@ func sendGasTopup(
 	}, nil
 }
 
-// 【功能】动态估算原生 Gas 转账所需 GasLimit
+// 【功能】动态估算原生 Gas 转账所需 GasLimit，避免 Arbitrum 等把 L1 数据费计入 gasLimit 的链报 intrinsic gas too low
 func estimateNativeTransferGasLimit(
 	ctx context.Context,
 	rpc SweepRPC,
@@ -498,7 +504,7 @@ func estimateNativeTransferGasLimit(
 	return gasLimit
 }
 
-// 【功能】返回低 Gas 链子钱包补气时的抗瞬时 Gas 飙升目标余额底线
+// 【功能】返回低 Gas 链子钱包补气时的抗瞬时 Gas 飙升目标余额底线（避免连补多次小差额撞上重试上限）
 func antiSpikeChildTargetWei(chainID int64) *big.Int {
 	switch chainID {
 	case 8453, 10:
@@ -516,7 +522,7 @@ func antiSpikeChildTargetWei(chainID int64) *big.Int {
 	}
 }
 
-// 【功能】在 Base / OP Mainnet 等 OP Stack 二层链上查询 GasPriceOracle 预编译合约估算 L1 数据费
+// 【功能】在 Base / OP Mainnet 等 OP Stack 二层链上查询 GasPriceOracle 预编译合约估算 L1 数据费并附加安全缓冲
 func EstimateOPStackL1Fee(
 	ctx context.Context,
 	rpc SweepRPC,
@@ -558,7 +564,7 @@ func EstimateOPStackL1Fee(
 	return buffered
 }
 
-// 【功能】识别节点返回的 Gas 原生余额不足错误
+// 【功能】识别节点返回的 Gas 原生余额不足错误，用于触发二次精准补 Gas
 func isInsufficientGasFundsError(err error) bool {
 	if err == nil {
 		return false

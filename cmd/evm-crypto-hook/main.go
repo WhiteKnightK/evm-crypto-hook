@@ -97,7 +97,7 @@ func runServe() {
 
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           gateway.NewServer(store, apiKey),
+		Handler:           gateway.NewServer(store, engine, apiKey),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      20 * time.Second,

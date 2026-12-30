@@ -382,6 +382,108 @@ func (e *Engine) deliverSingleWebhook(ctx context.Context, ord CryptoOrder) {
 	e.store.MarkWebhookAttempt(ord.OrderID, delivered)
 }
 
+// 【功能】根据前端钱包提交的 tx_hash 即时拉取链上回执并严校验官方代币合约、收款地址与实付金额
+func (e *Engine) VerifySubmittedTx(
+	ctx context.Context,
+	merchantOrderNo string,
+	chainID int64,
+	txHash string,
+) (CryptoOrder, error) {
+	ord, ok := e.store.GetOrderByMerchantNo(merchantOrderNo)
+	if !ok {
+		return CryptoOrder{}, os.ErrNotExist
+	}
+	if ord.Status == "paid" {
+		return ord, nil
+	}
+
+	cfg := e.store.GetRuntimeConfig()
+	chains := ResolveActiveChains(cfg.EnabledChains)
+	var targetChain *ChainSpec
+	for i := range chains {
+		if chains[i].ChainID == chainID {
+			targetChain = &chains[i]
+			break
+		}
+	}
+	if targetChain == nil {
+		return ord, nil
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client, err := e.getClient(cctx, *targetChain)
+	if err != nil {
+		return ord, err
+	}
+
+	hash := common.HexToHash(strings.TrimSpace(txHash))
+	rcpt, err := client.TransactionReceipt(cctx, hash)
+	if err != nil || rcpt == nil {
+		return ord, nil
+	}
+	if rcpt.Status != 1 || rcpt.BlockNumber == nil {
+		return ord, nil
+	}
+
+	head, err := client.BlockNumber(cctx)
+	if err != nil || head == 0 {
+		head = rcpt.BlockNumber.Uint64()
+	}
+	txBlock := rcpt.BlockNumber.Uint64()
+	var confs uint64 = 1
+	if head >= txBlock {
+		confs = head - txBlock + 1
+	}
+
+	tokenByAddr := make(map[common.Address]TokenSpec, len(targetChain.Tokens))
+	for _, t := range targetChain.Tokens {
+		tokenByAddr[common.HexToAddress(t.Address)] = t
+	}
+	expectedTo := common.HexToAddress(ord.DepositAddress)
+
+	for _, lg := range rcpt.Logs {
+		if lg == nil {
+			continue
+		}
+		parsed, valid := hdwallet.ParseTransferLog(*lg)
+		if !valid || parsed.To != expectedTo {
+			continue
+		}
+		tok, supported := tokenByAddr[parsed.TokenAddress]
+		if !supported {
+			continue
+		}
+		usd := AtomicToUSD(parsed.Amount, tok.Decimals)
+		risk := e.screener.ScreenAddress(cctx, targetChain.ChainID, parsed.From.Hex(), nil)
+		updated, justPaid, matchErr := e.store.MatchAndRecordTransfer(TransferObservation{
+			ChainID:               targetChain.ChainID,
+			Network:               targetChain.ID,
+			TokenSymbol:           tok.Symbol,
+			TxHash:                hash.Hex(),
+			LogIndex:              int(parsed.LogIndex),
+			BlockNumber:           txBlock,
+			Confirmations:         confs,
+			RequiredConfirmations: targetChain.RequiredConfirmations,
+			ExplorerURL:           targetChain.ExplorerTxURL + hash.Hex(),
+			FromAddress:           parsed.From.Hex(),
+			ToAddress:             parsed.To.Hex(),
+			AmountUSD:             usd,
+			RiskBlocked:           risk.Blocked,
+			RiskReason:            risk.Reason,
+		})
+		if matchErr == nil && updated.OrderID != "" {
+			if justPaid {
+				go e.deliverSingleWebhook(context.Background(), updated)
+			}
+			return updated, nil
+		}
+	}
+
+	fresh, _ := e.store.GetOrderByMerchantNo(merchantOrderNo)
+	return fresh, nil
+}
+
 // 【功能】在 HD 模式下按需补充原生 Gas 并自动将子地址稳定币归集至主金库地址
 func (e *Engine) processAutoSweeps(ctx context.Context) {
 	if e.acctPriv == nil {

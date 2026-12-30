@@ -16,15 +16,17 @@ import (
 
 type Server struct {
 	store             *Store
+	engine            *Engine
 	apiKey            string
 	allowLocalWebhook bool
 	mux               *http.ServeMux
 }
 
 // 【功能】构造带鉴权与路由的 HTTP API 服务端实例
-func NewServer(store *Store, apiKey string) *Server {
+func NewServer(store *Store, engine *Engine, apiKey string) *Server {
 	s := &Server{
 		store:             store,
+		engine:            engine,
 		apiKey:            strings.TrimSpace(apiKey),
 		allowLocalWebhook: strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_LOCAL_WEBHOOK")), "true"),
 		mux:               http.NewServeMux(),
@@ -32,6 +34,7 @@ func NewServer(store *Store, apiKey string) *Server {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/orders", s.requireAuth(s.handleCreateOrder))
 	s.mux.HandleFunc("GET /api/v1/orders/{merchantOrderNo}", s.requireAuth(s.handleGetOrder))
+	s.mux.HandleFunc("POST /api/v1/orders/{merchantOrderNo}/submit-tx", s.requireAuth(s.handleSubmitOrderTx))
 	s.mux.HandleFunc("GET /api/v1/admin/config", s.requireAuth(s.handleGetConfig))
 	s.mux.HandleFunc("PUT /api/v1/admin/config", s.requireAuth(s.handleUpdateConfig))
 	return s
@@ -157,6 +160,54 @@ func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "order not found"})
 		return
+	}
+	if ord.Status == "confirming" && ord.TxHash != "" && ord.DetectedChainID > 0 && s.engine != nil {
+		if refreshed, err := s.engine.VerifySubmittedTx(r.Context(), merchantNo, ord.DetectedChainID, ord.TxHash); err == nil && refreshed.OrderID != "" {
+			ord = refreshed
+		}
+	}
+	cfg := s.store.GetRuntimeConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"order":    ord,
+		"networks": ResolveActiveChains(cfg.EnabledChains),
+	})
+}
+
+type submitTxRequest struct {
+	ChainID int64  `json:"chain_id"`
+	TxHash  string `json:"tx_hash"`
+}
+
+// 【功能】接收前端钱包提交的链上交易哈希并立即触发单笔交易回执验真与确认推进
+func (s *Server) handleSubmitOrderTx(w http.ResponseWriter, r *http.Request) {
+	merchantNo := strings.TrimSpace(r.PathValue("merchantOrderNo"))
+	if merchantNo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "merchantOrderNo is required"})
+		return
+	}
+	var req submitTxRequest
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	txHash := strings.TrimSpace(req.TxHash)
+	if req.ChainID <= 0 || len(txHash) != 66 || !strings.HasPrefix(strings.ToLower(txHash), "0x") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid chain_id or tx_hash"})
+		return
+	}
+	if _, ok := s.store.GetOrderByMerchantNo(merchantNo); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "order not found"})
+		return
+	}
+	var ord CryptoOrder
+	if s.engine != nil {
+		updated, err := s.engine.VerifySubmittedTx(r.Context(), merchantNo, req.ChainID, txHash)
+		if err == nil && updated.OrderID != "" {
+			ord = updated
+		}
+	}
+	if ord.OrderID == "" {
+		ord, _ = s.store.GetOrderByMerchantNo(merchantNo)
 	}
 	cfg := s.store.GetRuntimeConfig()
 	writeJSON(w, http.StatusOK, map[string]any{

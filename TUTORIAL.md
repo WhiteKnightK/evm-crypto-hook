@@ -68,7 +68,9 @@ systemctl enable --now evm-crypto-hook
 curl -sS http://127.0.0.1:3210/health
 ```
 
-确认 `/health` 返回 `"mode": "hd_xpub"` 与 `"keystore_loaded": true`。
+确认 `/health` 返回 `"mode": "hd_xpub"`、`"keystore_loaded": true` 及自动生成的 `"hot_gas_wallet": "0x..."`。
+
+> **提示用户充值少量 Base ETH 油费**：只需将 `/health`（或业务后台「钱包管理」）中显示的 `hot_gas_wallet` 地址告知用户，让用户在 **Base (Chain 8453)** 网络转入 `$5 ~ $10` 等值的原生 **ETH** 即可；其余 7 条 EVM 链（BSC / Arbitrum / Polygon / Optimism / Avalanche / Linea / Ethereum）无需预存任何 Gas，归集时系统自动从 Base 跨链直补目标子钱包所需原生 Gas 并回收多余残余 Gas。
 
 ## 第 5 步：与业务系统（如 `orbitcard-shop`）对接
 

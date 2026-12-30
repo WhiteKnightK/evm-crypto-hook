@@ -1,6 +1,6 @@
 # evm-crypto-hook
 
-轻量、自托管、零外部数据库依赖的 **8 链 EVM（USDT / USDC）钱包连接器 & 多链累计扫码收款与 HMAC Webhook 回调网关**（单二进制 Go + 纯 Go SQLite，`CGO_ENABLED=0` 开箱即跑）。
+轻量、自托管、零外部数据库依赖的 **8 链 EVM（USDT / USDC）免连钱包专属地址多链累计扫码收款、单 Base 热钱包自动跨链补 Gas 归集与 HMAC Webhook 回调网关**（单二进制 Go + 纯 Go SQLite，`CGO_ENABLED=0` 开箱即跑）。
 
 > **一句话让 AI 帮你部署**：
 > 复制下面这句话发给你的 Claude Code / Cursor / Codex / Antigravity：
@@ -59,6 +59,10 @@ export ENABLED_CHAINS="all"
 - `POST /api/v1/orders/{merchantOrderNo}/submit-tx`：接收前端钱包连接器发出的 `{ "chain_id": 8453, "tx_hash": "0x..." }` 即时回执验真并累计入账。
 - `POST /api/v1/orders/{merchantOrderNo}/confirm`：强制扫描全部启用链并执行结算/归集充足性校验，返回 `settlement.outcome`（`paid` / `paid_overpaid` / `underpaid` / `confirming` / `awaiting_transfer`）、`shortfall_usd` 与 `overpaid_usd`。
 - `GET` / `PUT /api/v1/admin/config`：在线热更新收款金库地址、`account_xpub`、启用链与汇率。
+- `GET /api/v1/admin/wallet/overview`：管理端钱包全景（主金库实时余额、Base 归集热钱包与 8 链实时原生 Gas、HD 子钱包未归集/已归集/多付统计及最近入账归集流水）。
+- `POST /api/v1/admin/wallet/scan-live` & `GET /api/v1/admin/wallet/children/{derivationIndex}/balances`：并发 Multicall3 实扫全部或单个 HD 子钱包在 8 条链上的真实稳定币与 Gas 余额并自动对账入库。
+- `POST /api/v1/admin/sweep` & `POST /api/v1/admin/wallet/reclaim-gas`：手动立即触发全链自动归集，或一键回收闲置子钱包残留原生 Gas 回热钱包。
+- `POST /api/v1/admin/deposits/{depositID}/retry-sweep` & `POST /api/v1/admin/deposits/{depositID}/risk-action`：归集失败重试、少付滞留资金强制归集（`force: true`）以及风控拦截资金人工放行/冻结。
 
 ### Webhook 验签公式
 

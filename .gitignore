@@ -1,0 +1,11 @@
+bin/
+dist/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*keystore*.json
+.env
+.env.*
+!.env.example

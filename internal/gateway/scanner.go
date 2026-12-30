@@ -966,11 +966,7 @@ func (e *Engine) VerifySubmittedTx(
 		}
 	}
 	if targetChain == nil {
-		if builtin, found := FindBuiltinChain(chainID); found {
-			targetChain = &builtin
-		} else {
-			return ord, nil
-		}
+		return ord, nil
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -985,6 +981,12 @@ func (e *Engine) VerifySubmittedTx(
 	rcpt, err := client.TransactionReceipt(cctx, hash)
 	if err != nil || rcpt == nil || rcpt.Status != 1 || rcpt.BlockNumber == nil {
 		return ord, nil
+	}
+	if ord.CreatedAt > 60 {
+		hdr, hErr := client.HeaderByNumber(cctx, rcpt.BlockNumber)
+		if hErr != nil || hdr == nil || int64(hdr.Time) < ord.CreatedAt-60 {
+			return ord, nil
+		}
 	}
 
 	txBlock := rcpt.BlockNumber.Uint64()

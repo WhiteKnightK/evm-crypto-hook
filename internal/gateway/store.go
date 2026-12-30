@@ -318,7 +318,7 @@ func (s *Store) GetRuntimeConfig() RuntimeConfig {
 				cfg.EnabledChains = strings.TrimSpace(v)
 			}
 		case "cny_usd_rate":
-			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0.5 && f < 100 {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 4.5 && f <= 10.0 {
 				cfg.CnyUsdRate = f
 			}
 		case "order_ttl_seconds":
@@ -360,8 +360,8 @@ func (s *Store) UpdateRuntimeConfig(patch RuntimeConfig) (RuntimeConfig, error) 
 	}
 
 	rate := patch.CnyUsdRate
-	if rate <= 0.5 || rate >= 100 {
-		rate = 7.20
+	if rate < 4.5 || rate > 10.0 {
+		return RuntimeConfig{}, errors.New("cny_usd_rate must be between 4.50 and 10.00")
 	}
 	ttl := patch.OrderTTLSeconds
 	if ttl < 300 || ttl > 86400 {
@@ -877,15 +877,33 @@ func (s *Store) MatchAndRecordTransfer(obs TransferObservation) (CryptoOrder, bo
 
 // 【功能】为观察到的链上转账定位目标订单（HD 模式按专属地址不限金额匹配，单地址模式支持钱包显式交哈希或 4 位小数防撞匹配）
 func (s *Store) matchOrderForTransferLocked(obs TransferObservation) (CryptoOrder, bool) {
+	now := time.Now().Unix()
 	if strings.TrimSpace(obs.TargetMerchantNo) != "" {
 		if ord, ok := s.getOrderByMerchantNoLocked(obs.TargetMerchantNo); ok {
-			if strings.EqualFold(ord.DepositAddress, obs.ToAddress) {
+			if !strings.EqualFold(ord.DepositAddress, obs.ToAddress) {
+				return CryptoOrder{}, false
+			}
+			if ord.Mode == string(ModeHDXPub) {
 				return ord, true
 			}
+			if ord.Status != "pending" && ord.Status != "confirming" && ord.Status != "underpaid" {
+				return CryptoOrder{}, false
+			}
+			if ord.ExpiresAt <= now-300 {
+				return CryptoOrder{}, false
+			}
+			payTarget, err := decimal.NewFromString(ord.PayAmountUSD)
+			if err != nil {
+				return CryptoOrder{}, false
+			}
+			if obs.AmountUSD.Sub(payTarget).Abs().LessThanOrEqual(decimal.RequireFromString("0.00005")) {
+				return ord, true
+			}
+			return CryptoOrder{}, false
 		}
 	}
 
-	cutoff := time.Now().Unix() - 7200
+	cutoff := now - 7200
 	rows, err := s.db.Query(
 		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
 		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,

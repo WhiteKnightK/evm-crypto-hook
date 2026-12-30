@@ -41,6 +41,12 @@ func NewServer(store *Store, engine *Engine, apiKey string) *Server {
 	s.mux.HandleFunc("GET /api/v1/admin/deposits", s.requireAuth(s.handleAdminDeposits))
 	s.mux.HandleFunc("GET /api/v1/admin/hot-wallet", s.requireAuth(s.handleAdminHotWallet))
 	s.mux.HandleFunc("POST /api/v1/admin/sweep", s.requireAuth(s.handleAdminSweep))
+	s.mux.HandleFunc("GET /api/v1/admin/wallet/overview", s.requireAuth(s.handleAdminWalletOverview))
+	s.mux.HandleFunc("POST /api/v1/admin/wallet/scan-live", s.requireAuth(s.handleAdminScanLiveBalances))
+	s.mux.HandleFunc("GET /api/v1/admin/wallet/children/{derivationIndex}/balances", s.requireAuth(s.handleAdminChildBalances))
+	s.mux.HandleFunc("POST /api/v1/admin/wallet/reclaim-gas", s.requireAuth(s.handleAdminReclaimGas))
+	s.mux.HandleFunc("POST /api/v1/admin/deposits/{depositID}/retry-sweep", s.requireAuth(s.handleAdminRetryDepositSweep))
+	s.mux.HandleFunc("POST /api/v1/admin/deposits/{depositID}/risk-action", s.requireAuth(s.handleAdminResolveDepositRisk))
 	return s
 }
 

@@ -22,7 +22,7 @@ type Server struct {
 	mux               *http.ServeMux
 }
 
-// 【功能】构造带鉴权与路由的 HTTP API 服务端实例
+// 【功能】构造带鉴权与多链累计/结算校验路由的 HTTP API 服务端实例
 func NewServer(store *Store, engine *Engine, apiKey string) *Server {
 	s := &Server{
 		store:             store,
@@ -35,8 +35,11 @@ func NewServer(store *Store, engine *Engine, apiKey string) *Server {
 	s.mux.HandleFunc("POST /api/v1/orders", s.requireAuth(s.handleCreateOrder))
 	s.mux.HandleFunc("GET /api/v1/orders/{merchantOrderNo}", s.requireAuth(s.handleGetOrder))
 	s.mux.HandleFunc("POST /api/v1/orders/{merchantOrderNo}/submit-tx", s.requireAuth(s.handleSubmitOrderTx))
+	s.mux.HandleFunc("POST /api/v1/orders/{merchantOrderNo}/confirm", s.requireAuth(s.handleConfirmOrder))
 	s.mux.HandleFunc("GET /api/v1/admin/config", s.requireAuth(s.handleGetConfig))
 	s.mux.HandleFunc("PUT /api/v1/admin/config", s.requireAuth(s.handleUpdateConfig))
+	s.mux.HandleFunc("GET /api/v1/admin/deposits", s.requireAuth(s.handleAdminDeposits))
+	s.mux.HandleFunc("POST /api/v1/admin/sweep", s.requireAuth(s.handleAdminSweep))
 	return s
 }
 
@@ -67,18 +70,26 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// 【功能】返回网关运行状态、当前收款模式与已启用 EVM 链列表
+// 【功能】返回网关运行状态、当前收款模式、热钱包归集状态与已启用 EVM 链列表
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.GetRuntimeConfig()
 	mode := ResolveMode(cfg)
 	chains := ResolveActiveChains(cfg.EnabledChains)
+	hotWallet := ""
+	keystoreLoaded := false
+	if s.engine != nil {
+		hotWallet = s.engine.HotGasWalletAddress()
+		keystoreLoaded = s.engine.KeystoreLoaded()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"configured":     mode != ModeUnconfigured,
-		"mode":           mode,
-		"cny_usd_rate":   cfg.CnyUsdRate,
-		"enabled_chains": cfg.EnabledChains,
-		"networks":       chains,
+		"ok":                  true,
+		"configured":          mode != ModeUnconfigured,
+		"mode":                mode,
+		"keystore_loaded":     keystoreLoaded,
+		"hot_gas_wallet":      hotWallet,
+		"cny_usd_rate":        cfg.CnyUsdRate,
+		"enabled_chains":      cfg.EnabledChains,
+		"networks":            chains,
 	})
 }
 
@@ -90,7 +101,7 @@ type createOrderRequest struct {
 	TTLSeconds      int     `json:"ttl_seconds"`
 }
 
-// 【功能】创建或幂等获取待支付加密收款订单并返回二维码地址与多链代币列表
+// 【功能】创建或幂等获取待支付加密收款订单并返回专属收款地址与多链代币列表
 func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	var req createOrderRequest
 	if err := readJSONBody(r, &req); err != nil {
@@ -149,19 +160,23 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// 【功能】按商户订单号查询单笔加密订单实时状态与确认进度
+// 【功能】按商户订单号查询单笔加密订单实时累计入账明细（支持 ?scan=1 自动节流探测或 ?scan=force 强制全链扫描）
 func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	merchantNo := strings.TrimSpace(r.PathValue("merchantOrderNo"))
 	if merchantNo == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "merchantOrderNo is required"})
 		return
 	}
-	ord, ok := s.store.GetOrderByMerchantNo(merchantNo)
-	if !ok {
+	if _, ok := s.store.GetOrderByMerchantNo(merchantNo); !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "order not found"})
 		return
 	}
-	if ord.Status == "confirming" && ord.TxHash != "" && ord.DetectedChainID > 0 && s.engine != nil {
+	scanParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scan")))
+	if s.engine != nil && (scanParam == "1" || scanParam == "auto" || scanParam == "force" || scanParam == "true") {
+		s.engine.ScanOrderDeposits(r.Context(), merchantNo, scanParam == "force")
+	}
+	ord, _ := s.store.GetOrderByMerchantNo(merchantNo)
+	if ord.Status == "confirming" && ord.Mode == string(ModeSingleWallet) && ord.TxHash != "" && ord.DetectedChainID > 0 && s.engine != nil {
 		if refreshed, err := s.engine.VerifySubmittedTx(r.Context(), merchantNo, ord.DetectedChainID, ord.TxHash); err == nil && refreshed.OrderID != "" {
 			ord = refreshed
 		}
@@ -178,7 +193,7 @@ type submitTxRequest struct {
 	TxHash  string `json:"tx_hash"`
 }
 
-// 【功能】接收前端钱包提交的链上交易哈希并立即触发单笔交易回执验真与确认推进
+// 【功能】接收前端钱包连接器提交的链上交易哈希并立即拉取回执累加多链入账金额
 func (s *Server) handleSubmitOrderTx(w http.ResponseWriter, r *http.Request) {
 	merchantNo := strings.TrimSpace(r.PathValue("merchantOrderNo"))
 	if merchantNo == "" {
@@ -216,6 +231,39 @@ func (s *Server) handleSubmitOrderTx(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// 【功能】在用户点击确认结算时强制扫描全部启用链并检查累计实收金额是否够付（不够提示补差，多了提示联系管理员退差）
+func (s *Server) handleConfirmOrder(w http.ResponseWriter, r *http.Request) {
+	merchantNo := strings.TrimSpace(r.PathValue("merchantOrderNo"))
+	if merchantNo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "merchantOrderNo is required"})
+		return
+	}
+	var (
+		ord CryptoOrder
+		res SettlementCheckResult
+		err error
+	)
+	if s.engine != nil {
+		ord, res, err = s.engine.ConfirmOrder(r.Context(), merchantNo)
+	} else {
+		ord, res, err = s.store.ConfirmOrderSettlement(merchantNo)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "order not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	cfg := s.store.GetRuntimeConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"order":      ord,
+		"settlement": res,
+		"networks":   ResolveActiveChains(cfg.EnabledChains),
+	})
+}
+
 // 【功能】读取管理端运行时配置
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.GetRuntimeConfig()
@@ -247,6 +295,39 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		"mode":       mode,
 		"config":     updated,
 		"networks":   ResolveActiveChains(updated.EnabledChains),
+	})
+}
+
+// 【功能】查看当前待归集至主金库的 HD 子地址收款桶状态
+func (s *Server) handleAdminDeposits(w http.ResponseWriter, r *http.Request) {
+	buckets, err := s.store.ListSweepableBuckets()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	hotWallet := ""
+	keystoreLoaded := false
+	if s.engine != nil {
+		hotWallet = s.engine.HotGasWalletAddress()
+		keystoreLoaded = s.engine.KeystoreLoaded()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keystore_loaded":   keystoreLoaded,
+		"hot_gas_wallet":    hotWallet,
+		"pending_sweep_cnt": len(buckets),
+		"buckets":           buckets,
+	})
+}
+
+// 【功能】手动触发一次全链待归集子地址稳定币归集任务
+func (s *Server) handleAdminSweep(w http.ResponseWriter, r *http.Request) {
+	swept := 0
+	if s.engine != nil {
+		swept = s.engine.TriggerAutoSweep(r.Context())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"swept_count": swept,
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,9 @@ const (
 	ModeUnconfigured DepositMode = "unconfigured"
 	ModeSingleWallet DepositMode = "single_wallet"
 	ModeHDXPub       DepositMode = "hd_xpub"
+
+	MinValidDepositUSD     = "0.01"
+	SettlementToleranceUSD = "0.01"
 )
 
 type RuntimeConfig struct {
@@ -35,36 +39,89 @@ type RuntimeConfig struct {
 	OrderTTLSeconds int     `json:"order_ttl_seconds"`
 }
 
+type CryptoOrderDeposit struct {
+	ID                    int64  `json:"id"`
+	OrderID               string `json:"order_id"`
+	MerchantOrderNo       string `json:"merchant_order_no"`
+	DepositAddress        string `json:"deposit_address"`
+	DerivationIndex       int    `json:"derivation_index"`
+	ChainID               int64  `json:"chain_id"`
+	Network               string `json:"network"`
+	TokenSymbol           string `json:"token_symbol"`
+	TokenAddress          string `json:"token_address"`
+	TokenDecimals         int    `json:"token_decimals"`
+	FromAddress           string `json:"from_address"`
+	TxHash                string `json:"tx_hash"`
+	LogIndex              int    `json:"log_index"`
+	BlockNumber           uint64 `json:"block_number"`
+	Confirmations         uint64 `json:"confirmations"`
+	RequiredConfirmations uint64 `json:"required_confirmations"`
+	AmountAtomic          string `json:"amount_atomic"`
+	AmountUSD             string `json:"amount_usd"`
+	Status                string `json:"status"`
+	RiskStatus            string `json:"risk_status"`
+	RiskReason            string `json:"risk_reason,omitempty"`
+	ExplorerURL           string `json:"explorer_url,omitempty"`
+	SweepStatus           string `json:"sweep_status,omitempty"`
+	SweepTxHash           string `json:"sweep_tx_hash,omitempty"`
+	GasTopupAttempts      int    `json:"gas_topup_attempts,omitempty"`
+	CreatedAt             int64  `json:"created_at"`
+	UpdatedAt             int64  `json:"updated_at"`
+}
+
 type CryptoOrder struct {
-	OrderID               string  `json:"order_id"`
-	MerchantOrderNo       string  `json:"merchant_order_no"`
-	Mode                  string  `json:"mode"`
-	DerivationIndex       int     `json:"derivation_index"`
-	DepositAddress        string  `json:"deposit_address"`
-	BaseAmountUSD         string  `json:"base_amount_usd"`
-	PayAmountUSD          string  `json:"pay_amount_usd"`
-	AmountCNY             float64 `json:"amount_cny,omitempty"`
-	NotifyURL             string  `json:"notify_url"`
-	Status                string  `json:"status"`
-	DetectedChainID       int64   `json:"detected_chain_id,omitempty"`
-	DetectedNetwork       string  `json:"detected_network,omitempty"`
-	DetectedToken         string  `json:"detected_token,omitempty"`
-	TxHash                string  `json:"tx_hash,omitempty"`
-	LogIndex              int     `json:"log_index,omitempty"`
-	FromAddress           string  `json:"from_address,omitempty"`
-	PaidAmountUSD         string  `json:"paid_amount_usd,omitempty"`
-	Confirmations         uint64  `json:"confirmations"`
-	RequiredConfirmations uint64  `json:"required_confirmations"`
-	ExplorerURL           string  `json:"explorer_url,omitempty"`
-	WebhookDelivered      bool    `json:"webhook_delivered"`
-	WebhookAttempts       int     `json:"webhook_attempts"`
-	SweepStatus           string  `json:"sweep_status,omitempty"`
-	SweepTxHash           string  `json:"sweep_tx_hash,omitempty"`
-	GasTopupAttempts      int     `json:"gas_topup_attempts,omitempty"`
-	ExpiresAt             int64   `json:"expires_at"`
-	PaidAt                int64   `json:"paid_at,omitempty"`
-	CreatedAt             int64   `json:"created_at"`
-	UpdatedAt             int64   `json:"updated_at"`
+	OrderID               string               `json:"order_id"`
+	MerchantOrderNo       string               `json:"merchant_order_no"`
+	Mode                  string               `json:"mode"`
+	DerivationIndex       int                  `json:"derivation_index"`
+	DepositAddress        string               `json:"deposit_address"`
+	BaseAmountUSD         string               `json:"base_amount_usd"`
+	PayAmountUSD          string               `json:"pay_amount_usd"`
+	AmountCNY             float64              `json:"amount_cny,omitempty"`
+	NotifyURL             string               `json:"notify_url"`
+	Status                string               `json:"status"`
+	DetectedChainID       int64                `json:"detected_chain_id,omitempty"`
+	DetectedNetwork       string               `json:"detected_network,omitempty"`
+	DetectedToken         string               `json:"detected_token,omitempty"`
+	TxHash                string               `json:"tx_hash,omitempty"`
+	LogIndex              int                  `json:"log_index,omitempty"`
+	FromAddress           string               `json:"from_address,omitempty"`
+	PaidAmountUSD         string               `json:"paid_amount_usd,omitempty"`
+	DetectedTotalUSD      string               `json:"detected_total_usd"`
+	ConfirmedTotalUSD     string               `json:"confirmed_total_usd"`
+	UnconfirmedTotalUSD   string               `json:"unconfirmed_total_usd"`
+	ShortfallUSD          string               `json:"shortfall_usd"`
+	OverpaidUSD           string               `json:"overpaid_usd"`
+	DepositCount          int                  `json:"deposit_count"`
+	Deposits              []CryptoOrderDeposit `json:"deposits"`
+	Confirmations         uint64               `json:"confirmations"`
+	RequiredConfirmations uint64               `json:"required_confirmations"`
+	ExplorerURL           string               `json:"explorer_url,omitempty"`
+	WebhookDelivered      bool                 `json:"webhook_delivered"`
+	WebhookAttempts       int                  `json:"webhook_attempts"`
+	SweepStatus           string               `json:"sweep_status,omitempty"`
+	SweepTxHash           string               `json:"sweep_tx_hash,omitempty"`
+	GasTopupAttempts      int                  `json:"gas_topup_attempts,omitempty"`
+	ExpiresAt             int64                `json:"expires_at"`
+	PaidAt                int64                `json:"paid_at,omitempty"`
+	CreatedAt             int64                `json:"created_at"`
+	UpdatedAt             int64                `json:"updated_at"`
+}
+
+type SettlementCheckResult struct {
+	Outcome           string               `json:"outcome"`
+	Enough            bool                 `json:"enough"`
+	JustPaid          bool                 `json:"just_paid"`
+	BaseAmountUSD     string               `json:"base_amount_usd"`
+	DetectedTotalUSD  string               `json:"detected_total_usd"`
+	ConfirmedTotalUSD string               `json:"confirmed_total_usd"`
+	UnconfirmedUSD    string               `json:"unconfirmed_total_usd"`
+	ShortfallUSD      string               `json:"shortfall_usd"`
+	OverpaidUSD       string               `json:"overpaid_usd"`
+	ConfirmedCount    int                  `json:"confirmed_count"`
+	ConfirmingCount   int                  `json:"confirming_count"`
+	RiskBlockedCount  int                  `json:"risk_blocked_count"`
+	Deposits          []CryptoOrderDeposit `json:"deposits"`
 }
 
 type Store struct {
@@ -72,7 +129,7 @@ type Store struct {
 	mu sync.Mutex
 }
 
-// 【功能】初始化 SQLite 数据库连接与全部订单、防重放及游标表结构
+// 【功能】初始化 SQLite 数据库连接与全部订单、多链分笔存款明细、防重放及游标表结构
 func OpenStore(dbPath string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, err
@@ -108,6 +165,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		log_index INTEGER NOT NULL DEFAULT 0,
 		from_address TEXT NOT NULL DEFAULT '',
 		paid_amount_usd TEXT NOT NULL DEFAULT '',
+		overpaid_usd TEXT NOT NULL DEFAULT '0.00',
 		confirmations INTEGER NOT NULL DEFAULT 0,
 		required_confirmations INTEGER NOT NULL DEFAULT 0,
 		explorer_url TEXT NOT NULL DEFAULT '',
@@ -124,6 +182,39 @@ func OpenStore(dbPath string) (*Store, error) {
 	);
 	CREATE INDEX IF NOT EXISTS idx_crypto_orders_status ON crypto_orders(status, expires_at);
 	CREATE INDEX IF NOT EXISTS idx_crypto_orders_addr ON crypto_orders(deposit_address, status);
+
+	CREATE TABLE IF NOT EXISTS crypto_order_deposits (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		order_id TEXT NOT NULL,
+		merchant_order_no TEXT NOT NULL,
+		deposit_address TEXT NOT NULL,
+		derivation_index INTEGER NOT NULL DEFAULT -1,
+		chain_id INTEGER NOT NULL,
+		network TEXT NOT NULL,
+		token_symbol TEXT NOT NULL,
+		token_address TEXT NOT NULL,
+		token_decimals INTEGER NOT NULL DEFAULT 6,
+		from_address TEXT NOT NULL DEFAULT '',
+		tx_hash TEXT NOT NULL,
+		log_index INTEGER NOT NULL DEFAULT 0,
+		block_number INTEGER NOT NULL DEFAULT 0,
+		confirmations INTEGER NOT NULL DEFAULT 0,
+		required_confirmations INTEGER NOT NULL DEFAULT 1,
+		amount_atomic TEXT NOT NULL DEFAULT '0',
+		amount_usd TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'detected',
+		risk_status TEXT NOT NULL DEFAULT 'allow',
+		risk_reason TEXT NOT NULL DEFAULT '',
+		explorer_url TEXT NOT NULL DEFAULT '',
+		sweep_status TEXT NOT NULL DEFAULT 'pending',
+		sweep_tx_hash TEXT NOT NULL DEFAULT '',
+		gas_topup_attempts INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		UNIQUE (chain_id, tx_hash, log_index)
+	);
+	CREATE INDEX IF NOT EXISTS idx_crypto_order_deposits_order ON crypto_order_deposits(order_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_crypto_order_deposits_sweep ON crypto_order_deposits(sweep_status, status);
 
 	CREATE TABLE IF NOT EXISTS seen_transfers (
 		chain_id INTEGER NOT NULL,
@@ -145,6 +236,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	_, _ = db.Exec(`ALTER TABLE crypto_orders ADD COLUMN overpaid_usd TEXT NOT NULL DEFAULT '0.00'`)
 
 	s := &Store{db: db}
 	if err := s.seedDefaultsFromEnv(); err != nil {
@@ -167,7 +259,7 @@ func (s *Store) seedDefaultsFromEnv() error {
 	defaults := map[string]string{
 		"treasury_address":  strings.TrimSpace(os.Getenv("TREASURY_ADDRESS")),
 		"account_xpub":      strings.TrimSpace(os.Getenv("ACCOUNT_XPUB")),
-		"enabled_chains":    firstNonEmptyStr(os.Getenv("ENABLED_CHAINS"), "bsc,arbitrum,base,polygon"),
+		"enabled_chains":    firstNonEmptyStr(os.Getenv("ENABLED_CHAINS"), DefaultEnabledChainsCSV),
 		"cny_usd_rate":      firstNonEmptyStr(os.Getenv("CNY_USD_RATE"), "7.20"),
 		"order_ttl_seconds": firstNonEmptyStr(os.Getenv("ORDER_TTL_SECONDS"), "1800"),
 	}
@@ -190,7 +282,7 @@ func (s *Store) seedDefaultsFromEnv() error {
 // 【功能】读取当前生效的运行时配置
 func (s *Store) GetRuntimeConfig() RuntimeConfig {
 	cfg := RuntimeConfig{
-		EnabledChains:   "bsc,arbitrum,base,polygon",
+		EnabledChains:   DefaultEnabledChainsCSV,
 		CnyUsdRate:      7.20,
 		OrderTTLSeconds: 1800,
 	}
@@ -249,7 +341,7 @@ func (s *Store) UpdateRuntimeConfig(patch RuntimeConfig) (RuntimeConfig, error) 
 
 	chains := strings.TrimSpace(patch.EnabledChains)
 	if chains == "" {
-		chains = "bsc,arbitrum,base,polygon"
+		chains = DefaultEnabledChainsCSV
 	}
 	if len(ResolveActiveChains(chains)) == 0 {
 		return RuntimeConfig{}, errors.New("enabled_chains matched no supported EVM chains")
@@ -305,29 +397,34 @@ type CreateOrderInput struct {
 	TTLSeconds      int
 }
 
-// 【功能】幂等创建或复用待支付加密订单（自动分配 HD 专属子地址或单地址 4 位小数防撞尾数）
+// 【功能】幂等创建或复用待支付加密订单（HD 模式每单独立专属地址且不要求精确尾数）
 func (s *Store) CreateOrGetOrder(in CreateOrderInput) (CryptoOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := time.Now().Unix()
-	_, _ = s.db.Exec(
-		`UPDATE crypto_orders SET status = 'expired', updated_at = ?
-		 WHERE status = 'pending' AND expires_at <= ?`,
-		now, now,
-	)
-
-	if existing, ok := s.getOrderByMerchantNoLocked(in.MerchantOrderNo); ok {
-		if existing.Status == "paid" || existing.Status == "confirming" || (existing.Status == "pending" && existing.ExpiresAt > now) {
-			return existing, nil
-		}
-		_, _ = s.db.Exec(`DELETE FROM crypto_orders WHERE merchant_order_no = ? AND status IN ('expired')`, in.MerchantOrderNo)
-	}
+	s.expireEmptyPendingOrdersLocked(now)
 
 	cfg := s.GetRuntimeConfig()
 	mode := ResolveMode(cfg)
 	if mode == ModeUnconfigured {
 		return CryptoOrder{}, errors.New("crypto gateway has no treasury_address or account_xpub configured")
+	}
+
+	if existing, ok := s.getOrderByMerchantNoLocked(in.MerchantOrderNo); ok {
+		if existing.Status == "paid" || existing.Status == "confirming" || existing.Status == "underpaid" || existing.DepositCount > 0 {
+			if existing.Mode == string(mode) || existing.DepositCount > 0 || existing.Status == "paid" {
+				return existing, nil
+			}
+		}
+		if existing.Status == "pending" && existing.ExpiresAt > now && existing.Mode == string(mode) {
+			return existing, nil
+		}
+		if existing.DepositCount == 0 && existing.Status != "paid" {
+			_, _ = s.db.Exec(`DELETE FROM crypto_orders WHERE merchant_order_no = ?`, in.MerchantOrderNo)
+		} else {
+			return existing, nil
+		}
 	}
 
 	baseUSD := in.AmountUSD.Round(2)
@@ -406,11 +503,22 @@ func (s *Store) CreateOrGetOrder(in CreateOrderInput) (CryptoOrder, error) {
 	return ord, nil
 }
 
+// 【功能】仅将没有任何已检出转账记录的超时待支付订单标记为过期（已有分笔入账的订单永不作废）
+func (s *Store) expireEmptyPendingOrdersLocked(now int64) {
+	_, _ = s.db.Exec(
+		`UPDATE crypto_orders
+		 SET status = 'expired', updated_at = ?
+		 WHERE status = 'pending' AND expires_at <= ?
+		   AND NOT EXISTS (SELECT 1 FROM crypto_order_deposits d WHERE d.order_id = crypto_orders.order_id)`,
+		now, now,
+	)
+}
+
 // 【功能】在单收款地址模式下为并发待支付订单分配唯一 4 位小数金额（防撞单）
 func (s *Store) allocateUniqueAmountLocked(depositAddr string, baseUSD decimal.Decimal, now int64) (decimal.Decimal, error) {
 	rows, err := s.db.Query(
 		`SELECT pay_amount_usd FROM crypto_orders
-		 WHERE LOWER(deposit_address) = LOWER(?) AND status IN ('pending', 'confirming') AND expires_at > ?`,
+		 WHERE LOWER(deposit_address) = LOWER(?) AND status IN ('pending', 'confirming', 'underpaid') AND expires_at > ?`,
 		depositAddr, now,
 	)
 	if err != nil {
@@ -439,50 +547,152 @@ func (s *Store) allocateUniqueAmountLocked(depositAddr string, baseUSD decimal.D
 	return decimal.Zero, errors.New("too many concurrent pending orders at identical USD price; retry shortly")
 }
 
-// 【功能】按商户订单号查询加密订单详情
+// 【功能】按商户订单号查询加密订单详情及全部多链入账记录
 func (s *Store) GetOrderByMerchantNo(merchantOrderNo string) (CryptoOrder, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().Unix()
-	_, _ = s.db.Exec(
-		`UPDATE crypto_orders SET status = 'expired', updated_at = ?
-		 WHERE merchant_order_no = ? AND status = 'pending' AND expires_at <= ?`,
-		now, merchantOrderNo, now,
-	)
+	s.expireEmptyPendingOrdersLocked(time.Now().Unix())
 	return s.getOrderByMerchantNoLocked(merchantOrderNo)
 }
 
-// 【功能】内部无锁读取单笔订单行
+// 【功能】内部无锁读取单笔订单并聚合其多链分笔存款总额、差额与超付额
 func (s *Store) getOrderByMerchantNoLocked(merchantOrderNo string) (CryptoOrder, bool) {
 	row := s.db.QueryRow(
 		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
 		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,
 		        detected_chain_id, detected_network, detected_token, tx_hash, log_index,
-		        from_address, paid_amount_usd, confirmations, required_confirmations,
+		        from_address, paid_amount_usd, overpaid_usd, confirmations, required_confirmations,
 		        explorer_url, webhook_delivered, webhook_attempts, sweep_status,
 		        sweep_tx_hash, gas_topup_attempts, expires_at, paid_at, created_at, updated_at
 		 FROM crypto_orders WHERE merchant_order_no = ?`,
 		merchantOrderNo,
 	)
-	return scanOrderRow(row)
+	ord, ok := scanOrderRow(row)
+	if !ok {
+		return CryptoOrder{}, false
+	}
+	s.populateOrderDepositsLocked(&ord)
+	return ord, true
 }
 
-// 【功能】列出所有当前需要链上监听的活跃订单（含刚过期 30 分钟内的宽限单防慢块漏单）
+// 【功能】加载订单关联的多链存款明细并计算累计检测金额、已确认金额、待补差额与超付金额
+func (s *Store) populateOrderDepositsLocked(ord *CryptoOrder) {
+	deposits := s.listDepositsByOrderIDLocked(ord.OrderID)
+	ord.Deposits = deposits
+	ord.DepositCount = len(deposits)
+
+	baseUSD, _ := decimal.NewFromString(ord.BaseAmountUSD)
+	detectedTotal := decimal.Zero
+	confirmedTotal := decimal.Zero
+	unconfirmedTotal := decimal.Zero
+
+	for _, dep := range deposits {
+		if dep.RiskStatus != "allow" || dep.Status == "failed" || dep.Status == "risk_blocked" {
+			continue
+		}
+		amt, err := decimal.NewFromString(dep.AmountUSD)
+		if err != nil || amt.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		detectedTotal = detectedTotal.Add(amt)
+		if dep.Status == "confirmed" || dep.Status == "settled" {
+			confirmedTotal = confirmedTotal.Add(amt)
+		} else if dep.Status == "detected" {
+			unconfirmedTotal = unconfirmedTotal.Add(amt)
+		}
+	}
+
+	if ord.DepositCount == 0 && ord.Status == "paid" && ord.PaidAmountUSD != "" {
+		if legacyPaid, err := decimal.NewFromString(ord.PaidAmountUSD); err == nil && legacyPaid.IsPositive() {
+			detectedTotal = legacyPaid
+			confirmedTotal = legacyPaid
+		}
+	}
+
+	tol := decimal.RequireFromString(SettlementToleranceUSD)
+	shortfall := baseUSD.Sub(confirmedTotal)
+	if shortfall.LessThanOrEqual(tol) {
+		shortfall = decimal.Zero
+	}
+	overpaid := confirmedTotal.Sub(baseUSD)
+	if overpaid.LessThanOrEqual(tol) {
+		overpaid = decimal.Zero
+	}
+
+	ord.DetectedTotalUSD = formatCleanUSD(detectedTotal)
+	ord.ConfirmedTotalUSD = formatCleanUSD(confirmedTotal)
+	ord.UnconfirmedTotalUSD = formatCleanUSD(unconfirmedTotal)
+	ord.ShortfallUSD = shortfall.Round(2).StringFixed(2)
+	if !(ord.Status == "paid" && ord.OverpaidUSD != "" && ord.OverpaidUSD != "0.00" && overpaid.IsZero()) {
+		ord.OverpaidUSD = overpaid.Round(2).StringFixed(2)
+	}
+}
+
+// 【功能】内部无锁按订单 ID 查询多链存款明细列表
+func (s *Store) listDepositsByOrderIDLocked(orderID string) []CryptoOrderDeposit {
+	rows, err := s.db.Query(
+		`SELECT id, order_id, merchant_order_no, deposit_address, derivation_index,
+		        chain_id, network, token_symbol, token_address, token_decimals,
+		        from_address, tx_hash, log_index, block_number, confirmations,
+		        required_confirmations, amount_atomic, amount_usd, status,
+		        risk_status, risk_reason, explorer_url, sweep_status, sweep_tx_hash,
+		        gas_topup_attempts, created_at, updated_at
+		 FROM crypto_order_deposits
+		 WHERE order_id = ?
+		 ORDER BY id DESC`,
+		orderID,
+	)
+	if err != nil {
+		return []CryptoOrderDeposit{}
+	}
+	defer rows.Close()
+	out := make([]CryptoOrderDeposit, 0)
+	for rows.Next() {
+		var d CryptoOrderDeposit
+		var blk, confs, reqConfs int64
+		if err := rows.Scan(
+			&d.ID, &d.OrderID, &d.MerchantOrderNo, &d.DepositAddress, &d.DerivationIndex,
+			&d.ChainID, &d.Network, &d.TokenSymbol, &d.TokenAddress, &d.TokenDecimals,
+			&d.FromAddress, &d.TxHash, &d.LogIndex, &blk, &confs,
+			&reqConfs, &d.AmountAtomic, &d.AmountUSD, &d.Status,
+			&d.RiskStatus, &d.RiskReason, &d.ExplorerURL, &d.SweepStatus, &d.SweepTxHash,
+			&d.GasTopupAttempts, &d.CreatedAt, &d.UpdatedAt,
+		); err == nil {
+			if blk > 0 {
+				d.BlockNumber = uint64(blk)
+			}
+			if confs > 0 {
+				d.Confirmations = uint64(confs)
+			}
+			if reqConfs > 0 {
+				d.RequiredConfirmations = uint64(reqConfs)
+			}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// 【功能】列出所有当前需要链上监听的活跃订单（含部分到账单、确认中单与宽限期内 HD 专属地址单）
 func (s *Store) ListWatchableOrders() ([]CryptoOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := time.Now().Unix() - 1800
+	now := time.Now().Unix()
+	s.expireEmptyPendingOrdersLocked(now)
+	cutoff := now - 7200
+	paidCutoff := now - 900
 	rows, err := s.db.Query(
 		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
 		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,
 		        detected_chain_id, detected_network, detected_token, tx_hash, log_index,
-		        from_address, paid_amount_usd, confirmations, required_confirmations,
+		        from_address, paid_amount_usd, overpaid_usd, confirmations, required_confirmations,
 		        explorer_url, webhook_delivered, webhook_attempts, sweep_status,
 		        sweep_tx_hash, gas_topup_attempts, expires_at, paid_at, created_at, updated_at
 		 FROM crypto_orders
-		 WHERE status IN ('pending', 'confirming')
-		    OR (status = 'expired' AND mode = 'hd_xpub' AND expires_at >= ?)`,
-		cutoff,
+		 WHERE status IN ('pending', 'confirming', 'underpaid')
+		    OR (status = 'expired' AND mode = 'hd_xpub' AND expires_at >= ?)
+		    OR (status = 'paid' AND mode = 'hd_xpub' AND paid_at >= ?)`,
+		cutoff, paidCutoff,
 	)
 	if err != nil {
 		return nil, err
@@ -494,13 +704,19 @@ func (s *Store) ListWatchableOrders() ([]CryptoOrder, error) {
 			list = append(list, ord)
 		}
 	}
+	for i := range list {
+		s.populateOrderDepositsLocked(&list[i])
+	}
 	return list, nil
 }
 
 type TransferObservation struct {
+	TargetMerchantNo      string
 	ChainID               int64
 	Network               string
 	TokenSymbol           string
+	TokenAddress          string
+	TokenDecimals         int
 	TxHash                string
 	LogIndex              int
 	BlockNumber           uint64
@@ -509,42 +725,146 @@ type TransferObservation struct {
 	ExplorerURL           string
 	FromAddress           string
 	ToAddress             string
+	AmountAtomic          *big.Int
 	AmountUSD             decimal.Decimal
 	RiskBlocked           bool
 	RiskReason            string
+	AutoSettleIfEnough    bool
 }
 
-// 【功能】原子匹配链上转账日志到待支付订单并记录交易哈希防重放
+// 【功能】记录多链任意金额分笔转账到对应订单并支持达标结算与防重放推进确认数
 func (s *Store) MatchAndRecordTransfer(obs TransferObservation) (CryptoOrder, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	minFloor := decimal.RequireFromString(MinValidDepositUSD)
 	normTx := strings.ToLower(strings.TrimSpace(obs.TxHash))
-	var existingOrderID string
-	err := s.db.QueryRow(
-		`SELECT order_id FROM seen_transfers WHERE chain_id = ? AND tx_hash = ? AND log_index = ?`,
-		obs.ChainID, normTx, obs.LogIndex,
-	).Scan(&existingOrderID)
-	if err == nil && existingOrderID != "" {
-		return s.updateConfirmationForOrderLocked(existingOrderID, obs.Confirmations, obs.RequiredConfirmations)
+	if normTx == "" {
+		return CryptoOrder{}, false, nil
 	}
 
-	cutoff := time.Now().Unix() - 1800
+	var existingID int64
+	var existingOrderID string
+	err := s.db.QueryRow(
+		`SELECT id, order_id FROM crypto_order_deposits WHERE chain_id = ? AND LOWER(tx_hash) = ? AND log_index = ?`,
+		obs.ChainID, normTx, obs.LogIndex,
+	).Scan(&existingID, &existingOrderID)
+	if err == nil && existingID > 0 {
+		return s.advanceExistingDepositLocked(existingID, existingOrderID, obs.Confirmations, obs.RequiredConfirmations, obs.AutoSettleIfEnough)
+	}
+
+	if obs.AmountUSD.LessThan(minFloor) {
+		return CryptoOrder{}, false, nil
+	}
+
+	matched, ok := s.matchOrderForTransferLocked(obs)
+	if !ok {
+		return CryptoOrder{}, false, nil
+	}
+
+	now := time.Now().Unix()
+	depStatus := "detected"
+	riskStatus := "allow"
+	if obs.RiskBlocked {
+		depStatus = "risk_blocked"
+		riskStatus = "blocked"
+	} else if obs.Confirmations >= obs.RequiredConfirmations {
+		depStatus = "confirmed"
+	}
+
+	rawAtomic := "0"
+	if obs.AmountAtomic != nil && obs.AmountAtomic.Sign() > 0 {
+		rawAtomic = obs.AmountAtomic.String()
+	} else if obs.TokenDecimals > 0 {
+		rawAtomic = obs.AmountUSD.Shift(int32(obs.TokenDecimals)).Round(0).BigInt().String()
+	}
+	tokenAddr := obs.TokenAddress
+	if common.IsHexAddress(tokenAddr) {
+		tokenAddr = common.HexToAddress(tokenAddr).Hex()
+	}
+	tokenDecimals := obs.TokenDecimals
+	if tokenDecimals <= 0 {
+		tokenDecimals = 6
+	}
+
+	if strings.HasPrefix(normTx, "0x") && obs.AmountAtomic != nil && obs.AmountAtomic.Sign() > 0 {
+		s.reduceSyntheticAnchorsLocked(matched.OrderID, obs.ChainID, tokenAddr, tokenDecimals, obs.AmountAtomic, now)
+	}
+
+	_, err = s.db.Exec(
+		`INSERT INTO crypto_order_deposits (
+			order_id, merchant_order_no, deposit_address, derivation_index,
+			chain_id, network, token_symbol, token_address, token_decimals,
+			from_address, tx_hash, log_index, block_number, confirmations,
+			required_confirmations, amount_atomic, amount_usd, status,
+			risk_status, risk_reason, explorer_url, sweep_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+		matched.OrderID, matched.MerchantOrderNo, matched.DepositAddress, matched.DerivationIndex,
+		obs.ChainID, obs.Network, obs.TokenSymbol, tokenAddr, tokenDecimals,
+		obs.FromAddress, obs.TxHash, obs.LogIndex, int64(obs.BlockNumber), int64(obs.Confirmations),
+		int64(obs.RequiredConfirmations), rawAtomic, formatCleanUSD(obs.AmountUSD), depStatus,
+		riskStatus, obs.RiskReason, obs.ExplorerURL, now, now,
+	)
+	if err != nil {
+		return CryptoOrder{}, false, err
+	}
+	_, _ = s.db.Exec(
+		`INSERT OR IGNORE INTO seen_transfers (chain_id, tx_hash, log_index, order_id, amount_usd, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		obs.ChainID, normTx, obs.LogIndex, matched.OrderID, formatCleanUSD(obs.AmountUSD), now,
+	)
+
+	cfg := s.GetRuntimeConfig()
+	newExpiry := now + int64(cfg.OrderTTLSeconds)
+	if newExpiry < matched.ExpiresAt {
+		newExpiry = matched.ExpiresAt
+	}
+	_, _ = s.db.Exec(
+		`UPDATE crypto_orders SET
+			detected_chain_id = ?, detected_network = ?, detected_token = ?,
+			tx_hash = ?, log_index = ?, from_address = ?,
+			confirmations = ?, required_confirmations = ?, explorer_url = ?,
+			expires_at = ?, updated_at = ?
+		 WHERE order_id = ?`,
+		obs.ChainID, obs.Network, obs.TokenSymbol,
+		obs.TxHash, obs.LogIndex, obs.FromAddress,
+		int64(obs.Confirmations), int64(obs.RequiredConfirmations), obs.ExplorerURL,
+		newExpiry, now, matched.OrderID,
+	)
+
+	shouldAutoSettle := obs.AutoSettleIfEnough || matched.Mode == string(ModeSingleWallet) || matched.Status == "paid"
+	ord, justPaid := s.recomputeOrderProgressLocked(matched.MerchantOrderNo, shouldAutoSettle, now)
+	return ord, justPaid, nil
+}
+
+// 【功能】为观察到的链上转账定位目标订单（HD 模式按专属地址不限金额匹配，单地址模式支持钱包显式交哈希或 4 位小数防撞匹配）
+func (s *Store) matchOrderForTransferLocked(obs TransferObservation) (CryptoOrder, bool) {
+	if strings.TrimSpace(obs.TargetMerchantNo) != "" {
+		if ord, ok := s.getOrderByMerchantNoLocked(obs.TargetMerchantNo); ok {
+			if strings.EqualFold(ord.DepositAddress, obs.ToAddress) {
+				return ord, true
+			}
+		}
+	}
+
+	cutoff := time.Now().Unix() - 7200
 	rows, err := s.db.Query(
 		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
 		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,
 		        detected_chain_id, detected_network, detected_token, tx_hash, log_index,
-		        from_address, paid_amount_usd, confirmations, required_confirmations,
+		        from_address, paid_amount_usd, overpaid_usd, confirmations, required_confirmations,
 		        explorer_url, webhook_delivered, webhook_attempts, sweep_status,
 		        sweep_tx_hash, gas_topup_attempts, expires_at, paid_at, created_at, updated_at
 		 FROM crypto_orders
 		 WHERE LOWER(deposit_address) = LOWER(?)
-		   AND (status = 'pending' OR (status = 'expired' AND mode = 'hd_xpub' AND expires_at >= ?))
-		 ORDER BY created_at DESC`,
+		   AND (status IN ('pending', 'confirming', 'underpaid')
+		        OR (status = 'expired' AND mode = 'hd_xpub' AND expires_at >= ?)
+		        OR (status = 'paid' AND mode = 'hd_xpub'))
+		 ORDER BY CASE WHEN status IN ('pending', 'confirming', 'underpaid') THEN 0 ELSE 1 END, created_at DESC`,
 		obs.ToAddress, cutoff,
 	)
 	if err != nil {
-		return CryptoOrder{}, false, err
+		return CryptoOrder{}, false
 	}
 	var candidates []CryptoOrder
 	for rows.Next() {
@@ -554,106 +874,481 @@ func (s *Store) MatchAndRecordTransfer(obs TransferObservation) (CryptoOrder, bo
 	}
 	_ = rows.Close()
 
-	var matched *CryptoOrder
-	for i := range candidates {
-		c := &candidates[i]
+	for _, c := range candidates {
+		if c.Mode == string(ModeHDXPub) {
+			return c, true
+		}
 		payTarget, err := decimal.NewFromString(c.PayAmountUSD)
 		if err != nil {
 			continue
 		}
-		if c.Mode == string(ModeHDXPub) {
-			if obs.AmountUSD.Add(decimal.RequireFromString("0.01")).GreaterThanOrEqual(payTarget) {
-				matched = c
-				break
-			}
-		} else {
-			diff := obs.AmountUSD.Sub(payTarget).Abs()
-			if diff.LessThanOrEqual(decimal.RequireFromString("0.00005")) {
-				matched = c
-				break
-			}
+		diff := obs.AmountUSD.Sub(payTarget).Abs()
+		if diff.LessThanOrEqual(decimal.RequireFromString("0.00005")) {
+			return c, true
 		}
 	}
-	if matched == nil {
-		return CryptoOrder{}, false, nil
-	}
-
-	now := time.Now().Unix()
-	if _, err := s.db.Exec(
-		`INSERT INTO seen_transfers (chain_id, tx_hash, log_index, order_id, amount_usd, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		obs.ChainID, normTx, obs.LogIndex, matched.OrderID, formatCleanUSD(obs.AmountUSD), now,
-	); err != nil {
-		return CryptoOrder{}, false, err
-	}
-
-	newStatus := "confirming"
-	var paidAt int64
-	sweepSt := matched.SweepStatus
-	if obs.RiskBlocked {
-		newStatus = "risk_blocked"
-	} else if obs.Confirmations >= obs.RequiredConfirmations {
-		newStatus = "paid"
-		paidAt = now
-		if matched.Mode == string(ModeHDXPub) && sweepSt != "" {
-			sweepSt = "ready_to_sweep"
-		}
-	}
-
-	_, err = s.db.Exec(
-		`UPDATE crypto_orders SET
-			status = ?, detected_chain_id = ?, detected_network = ?, detected_token = ?,
-			tx_hash = ?, log_index = ?, from_address = ?, paid_amount_usd = ?,
-			confirmations = ?, required_confirmations = ?, explorer_url = ?,
-			sweep_status = ?, paid_at = ?, updated_at = ?
-		 WHERE order_id = ?`,
-		newStatus, obs.ChainID, obs.Network, obs.TokenSymbol,
-		obs.TxHash, obs.LogIndex, obs.FromAddress, formatCleanUSD(obs.AmountUSD),
-		obs.Confirmations, obs.RequiredConfirmations, obs.ExplorerURL,
-		sweepSt, paidAt, now, matched.OrderID,
-	)
-	if err != nil {
-		return CryptoOrder{}, false, err
-	}
-	updated, _ := s.getOrderByMerchantNoLocked(matched.MerchantOrderNo)
-	return updated, newStatus == "paid", nil
+	return CryptoOrder{}, false
 }
 
-// 【功能】推进确认中订单的区块确认数并在达标时流转为已支付
-func (s *Store) updateConfirmationForOrderLocked(orderID string, confs, reqConfs uint64) (CryptoOrder, bool, error) {
-	var merchantNo, curStatus, mode, sweepSt string
-	err := s.db.QueryRow(
-		`SELECT merchant_order_no, status, mode, sweep_status FROM crypto_orders WHERE order_id = ?`,
-		orderID,
-	).Scan(&merchantNo, &curStatus, &mode, &sweepSt)
-	if err != nil {
-		return CryptoOrder{}, false, err
-	}
-	if curStatus != "confirming" {
-		ord, _ := s.getOrderByMerchantNoLocked(merchantNo)
-		return ord, false, nil
-	}
-	now := time.Now().Unix()
-	justPaid := confs >= reqConfs
-	nextStatus := "confirming"
-	var paidAt int64
-	if justPaid {
-		nextStatus = "paid"
-		paidAt = now
-		if mode == string(ModeHDXPub) && sweepSt != "" {
-			sweepSt = "ready_to_sweep"
-		}
-	}
-	_, err = s.db.Exec(
-		`UPDATE crypto_orders SET status = ?, confirmations = ?, required_confirmations = ?, sweep_status = ?, paid_at = CASE WHEN ? > 0 THEN ? ELSE paid_at END, updated_at = ?
-		 WHERE order_id = ?`,
-		nextStatus, confs, reqConfs, sweepSt, paidAt, paidAt, now, orderID,
+// 【功能】当真实 Transfer 日志回溯补齐后扣减或清理同链同代币的 anc: 余额锚定兜底记录防重复计入
+func (s *Store) reduceSyntheticAnchorsLocked(orderID string, chainID int64, tokenAddr string, decimals int, realAtomic *big.Int, now int64) {
+	rows, err := s.db.Query(
+		`SELECT id, amount_atomic FROM crypto_order_deposits
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND tx_hash LIKE 'anc:%' AND status IN ('detected', 'confirmed')
+		 ORDER BY id ASC`,
+		orderID, chainID, tokenAddr,
 	)
 	if err != nil {
+		return
+	}
+	type ancItem struct {
+		id     int64
+		atomic *big.Int
+	}
+	var items []ancItem
+	for rows.Next() {
+		var id int64
+		var raw string
+		if rows.Scan(&id, &raw) == nil {
+			if v, ok := new(big.Int).SetString(raw, 10); ok && v.Sign() > 0 {
+				items = append(items, ancItem{id: id, atomic: v})
+			}
+		}
+	}
+	_ = rows.Close()
+
+	rem := new(big.Int).Set(realAtomic)
+	for _, it := range items {
+		if rem.Sign() <= 0 {
+			break
+		}
+		if it.atomic.Cmp(rem) <= 0 {
+			rem.Sub(rem, it.atomic)
+			_, _ = s.db.Exec(`DELETE FROM crypto_order_deposits WHERE id = ?`, it.id)
+		} else {
+			left := new(big.Int).Sub(it.atomic, rem)
+			rem.SetInt64(0)
+			leftUSD := formatCleanUSD(AtomicToUSD(left, decimals))
+			_, _ = s.db.Exec(
+				`UPDATE crypto_order_deposits SET amount_atomic = ?, amount_usd = ?, updated_at = ? WHERE id = ?`,
+				left.String(), leftUSD, now, it.id,
+			)
+		}
+	}
+}
+
+// 【功能】在 RPC 日志被裁剪时按 Multicall3 链上真实未记账余额锚定兜底入库（anc: 记录）
+func (s *Store) ReconcileBalanceAnchorDeposit(
+	merchantOrderNo string,
+	chain ChainSpec,
+	tok TokenSpec,
+	liveBalance *big.Int,
+	latestBlock uint64,
+	confirmedAtSafeBlock bool,
+) (CryptoOrder, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if liveBalance == nil || liveBalance.Sign() <= 0 {
+		return CryptoOrder{}, false, nil
+	}
+	ord, ok := s.getOrderByMerchantNoLocked(merchantOrderNo)
+	if !ok || ord.Mode != string(ModeHDXPub) {
+		return ord, false, nil
+	}
+
+	var inFlight int
+	_ = s.db.QueryRow(
+		`SELECT COUNT(*) FROM crypto_order_deposits
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND sweep_status IN ('gas_topped_up', 'sweeping')`,
+		ord.OrderID, chain.ChainID, tok.Address,
+	).Scan(&inFlight)
+	if inFlight > 0 {
+		return ord, false, nil
+	}
+
+	rows, err := s.db.Query(
+		`SELECT amount_atomic FROM crypto_order_deposits
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND sweep_status != 'swept' AND status != 'failed'`,
+		ord.OrderID, chain.ChainID, tok.Address,
+	)
+	if err != nil {
+		return ord, false, err
+	}
+	accounted := big.NewInt(0)
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) == nil {
+			if v, ok := new(big.Int).SetString(raw, 10); ok && v.Sign() > 0 {
+				accounted.Add(accounted, v)
+			}
+		}
+	}
+	_ = rows.Close()
+
+	residual := new(big.Int).Sub(liveBalance, accounted)
+	if residual.Sign() <= 0 {
+		return ord, false, nil
+	}
+	residualUSD := AtomicToUSD(residual, tok.Decimals)
+	if residualUSD.LessThan(decimal.RequireFromString(MinValidDepositUSD)) {
+		return ord, false, nil
+	}
+
+	now := time.Now().Unix()
+	depStatus := "detected"
+	confs := uint64(1)
+	if confirmedAtSafeBlock || chain.RequiredConfirmations <= 1 {
+		depStatus = "confirmed"
+		confs = chain.RequiredConfirmations
+	}
+
+	var existingID int64
+	var existingRaw string
+	err = s.db.QueryRow(
+		`SELECT id, amount_atomic FROM crypto_order_deposits
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND tx_hash LIKE 'anc:%' AND status IN ('detected', 'confirmed')
+		 ORDER BY id DESC LIMIT 1`,
+		ord.OrderID, chain.ChainID, tok.Address,
+	).Scan(&existingID, &existingRaw)
+	if err == nil && existingID > 0 {
+		if prev, ok := new(big.Int).SetString(existingRaw, 10); ok && prev.Sign() >= 0 {
+			nextTotal := new(big.Int).Add(prev, residual)
+			nextUSD := formatCleanUSD(AtomicToUSD(nextTotal, tok.Decimals))
+			_, _ = s.db.Exec(
+				`UPDATE crypto_order_deposits
+				 SET amount_atomic = ?, amount_usd = ?, block_number = ?, confirmations = ?, status = ?, updated_at = ?
+				 WHERE id = ?`,
+				nextTotal.String(), nextUSD, int64(latestBlock), int64(confs), depStatus, now, existingID,
+			)
+			updated, justPaid := s.recomputeOrderProgressLocked(ord.MerchantOrderNo, false, now)
+			return updated, justPaid, nil
+		}
+	}
+
+	ancHash := fmt.Sprintf("anc:%d:%s:%d:%d", chain.ChainID, strings.ToLower(tok.Address[2:10]), ord.DerivationIndex, time.Now().UnixNano())
+	_, err = s.db.Exec(
+		`INSERT INTO crypto_order_deposits (
+			order_id, merchant_order_no, deposit_address, derivation_index,
+			chain_id, network, token_symbol, token_address, token_decimals,
+			from_address, tx_hash, log_index, block_number, confirmations,
+			required_confirmations, amount_atomic, amount_usd, status,
+			risk_status, risk_reason, explorer_url, sweep_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?, ?, ?, ?, ?, 'allow', '', '', 'pending', ?, ?)`,
+		ord.OrderID, ord.MerchantOrderNo, ord.DepositAddress, ord.DerivationIndex,
+		chain.ChainID, chain.ID, tok.Symbol, common.HexToAddress(tok.Address).Hex(), tok.Decimals,
+		ancHash, int64(latestBlock), int64(confs), int64(chain.RequiredConfirmations),
+		residual.String(), formatCleanUSD(residualUSD), depStatus, now, now,
+	)
+	if err != nil {
+		return ord, false, err
+	}
+	updated, justPaid := s.recomputeOrderProgressLocked(ord.MerchantOrderNo, false, now)
+	return updated, justPaid, nil
+}
+
+// 【功能】统计订单在单条链单种代币上尚未归集出子地址的已记录原子总额
+func (s *Store) SumUnsweptOrderDepositAtomic(orderID string, chainID int64, tokenAddress string) *big.Int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT amount_atomic FROM crypto_order_deposits
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND sweep_status != 'swept' AND status != 'failed'`,
+		orderID, chainID, tokenAddress,
+	)
+	if err != nil {
+		return big.NewInt(0)
+	}
+	defer rows.Close()
+	sum := big.NewInt(0)
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) == nil {
+			if v, ok := new(big.Int).SetString(raw, 10); ok && v.Sign() > 0 {
+				sum.Add(sum, v)
+			}
+		}
+	}
+	return sum
+}
+
+// 【功能】推进已有存款记录的区块确认数并在确认完成时重算订单状态
+func (s *Store) advanceExistingDepositLocked(depositID int64, orderID string, confs, reqConfs uint64, autoSettle bool) (CryptoOrder, bool, error) {
+	var curStatus, riskStatus, merchantNo string
+	err := s.db.QueryRow(
+		`SELECT status, risk_status, merchant_order_no FROM crypto_order_deposits WHERE id = ?`,
+		depositID,
+	).Scan(&curStatus, &riskStatus, &merchantNo)
+	if err != nil {
 		return CryptoOrder{}, false, err
 	}
-	ord, _ := s.getOrderByMerchantNoLocked(merchantNo)
-	return ord, justPaid, nil
+	now := time.Now().Unix()
+	nextStatus := curStatus
+	if curStatus == "detected" && confs >= reqConfs {
+		if riskStatus == "allow" {
+			nextStatus = "confirmed"
+		} else {
+			nextStatus = "risk_blocked"
+		}
+	}
+	_, _ = s.db.Exec(
+		`UPDATE crypto_order_deposits
+		 SET confirmations = CASE WHEN ? > confirmations THEN ? ELSE confirmations END,
+		     required_confirmations = ?,
+		     status = ?,
+		     updated_at = ?
+		 WHERE id = ?`,
+		int64(confs), int64(confs), int64(reqConfs), nextStatus, now, depositID,
+	)
+	_, _ = s.db.Exec(
+		`UPDATE crypto_orders
+		 SET confirmations = CASE WHEN ? > confirmations THEN ? ELSE confirmations END,
+		     required_confirmations = ?
+		 WHERE order_id = ? AND status != 'paid'`,
+		int64(confs), int64(confs), int64(reqConfs), orderID,
+	)
+	ord, ok := s.getOrderByMerchantNoLocked(merchantNo)
+	if !ok {
+		return CryptoOrder{}, false, nil
+	}
+	shouldSettle := autoSettle || ord.Mode == string(ModeSingleWallet) || ord.Status == "paid"
+	updated, justPaid := s.recomputeOrderProgressLocked(merchantNo, shouldSettle, now)
+	return updated, justPaid, nil
+}
+
+// 【功能】将单笔检出存款标记为链上回滚或重组失效并重算订单累计进度
+func (s *Store) MarkDepositFailed(depositID int64, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().Unix()
+	var merchantNo string
+	_ = s.db.QueryRow(`SELECT merchant_order_no FROM crypto_order_deposits WHERE id = ?`, depositID).Scan(&merchantNo)
+	_, _ = s.db.Exec(
+		`UPDATE crypto_order_deposits SET status = 'failed', sweep_status = 'skipped', risk_reason = ?, updated_at = ? WHERE id = ?`,
+		reason, now, depositID,
+	)
+	if merchantNo != "" {
+		s.recomputeOrderProgressLocked(merchantNo, false, now)
+	}
+}
+
+// 【功能】点击确认结算/归集时校验累计已确认金额是否满足订单应付金额（多付提示退差、少付提示补差）
+func (s *Store) ConfirmOrderSettlement(merchantOrderNo string) (CryptoOrder, SettlementCheckResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.getOrderByMerchantNoLocked(merchantOrderNo); !ok {
+		return CryptoOrder{}, SettlementCheckResult{}, os.ErrNotExist
+	}
+	now := time.Now().Unix()
+	updated, justPaid := s.recomputeOrderProgressLocked(merchantOrderNo, true, now)
+
+	confirmedCount := 0
+	confirmingCount := 0
+	riskBlockedCount := 0
+	for _, dep := range updated.Deposits {
+		if dep.RiskStatus != "allow" || dep.Status == "risk_blocked" {
+			riskBlockedCount++
+			continue
+		}
+		if dep.Status == "confirmed" || dep.Status == "settled" {
+			confirmedCount++
+		} else if dep.Status == "detected" {
+			confirmingCount++
+		}
+	}
+
+	overpaidDec, _ := decimal.NewFromString(updated.OverpaidUSD)
+	confirmedDec, _ := decimal.NewFromString(updated.ConfirmedTotalUSD)
+	unconfirmedDec, _ := decimal.NewFromString(updated.UnconfirmedTotalUSD)
+
+	outcome := "awaiting_transfer"
+	enough := updated.Status == "paid"
+	if enough {
+		if overpaidDec.GreaterThan(decimal.RequireFromString(SettlementToleranceUSD)) {
+			outcome = "paid_overpaid"
+		} else {
+			outcome = "paid"
+		}
+	} else if confirmingCount > 0 && unconfirmedDec.IsPositive() {
+		outcome = "confirming"
+	} else if confirmedDec.IsPositive() {
+		outcome = "underpaid"
+	} else if riskBlockedCount > 0 {
+		outcome = "risk_blocked"
+	}
+
+	res := SettlementCheckResult{
+		Outcome:           outcome,
+		Enough:            enough,
+		JustPaid:          justPaid,
+		BaseAmountUSD:     updated.BaseAmountUSD,
+		DetectedTotalUSD:  updated.DetectedTotalUSD,
+		ConfirmedTotalUSD: updated.ConfirmedTotalUSD,
+		UnconfirmedUSD:    updated.UnconfirmedTotalUSD,
+		ShortfallUSD:      updated.ShortfallUSD,
+		OverpaidUSD:       updated.OverpaidUSD,
+		ConfirmedCount:    confirmedCount,
+		ConfirmingCount:   confirmingCount,
+		RiskBlockedCount:  riskBlockedCount,
+		Deposits:          updated.Deposits,
+	}
+	return updated, res, nil
+}
+
+// 【功能】对确认完毕已满 15 秒且累计金额已达标的订单执行自动兜底结算（防止用户关页未点确认按钮）
+func (s *Store) AutoSettleMatureReadyOrders(minQuietSeconds int64) []CryptoOrder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().Unix()
+	rows, err := s.db.Query(
+		`SELECT merchant_order_no FROM crypto_orders
+		 WHERE status IN ('pending', 'confirming', 'underpaid')`,
+	)
+	if err != nil {
+		return nil
+	}
+	var merchantNos []string
+	for rows.Next() {
+		var m string
+		if rows.Scan(&m) == nil {
+			merchantNos = append(merchantNos, m)
+		}
+	}
+	_ = rows.Close()
+
+	var newlyPaid []CryptoOrder
+	for _, m := range merchantNos {
+		ord, ok := s.getOrderByMerchantNoLocked(m)
+		if !ok || len(ord.Deposits) == 0 {
+			continue
+		}
+		baseUSD, _ := decimal.NewFromString(ord.BaseAmountUSD)
+		confirmedUSD, _ := decimal.NewFromString(ord.ConfirmedTotalUSD)
+		unconfirmedUSD, _ := decimal.NewFromString(ord.UnconfirmedTotalUSD)
+		tol := decimal.RequireFromString(SettlementToleranceUSD)
+		if unconfirmedUSD.IsPositive() || confirmedUSD.Add(tol).LessThan(baseUSD) {
+			continue
+		}
+		var latestDepositUpdate int64
+		for _, dep := range ord.Deposits {
+			if dep.UpdatedAt > latestDepositUpdate {
+				latestDepositUpdate = dep.UpdatedAt
+			}
+		}
+		if minQuietSeconds > 0 && now-latestDepositUpdate < minQuietSeconds {
+			continue
+		}
+		updated, justPaid := s.recomputeOrderProgressLocked(m, true, now)
+		if justPaid {
+			newlyPaid = append(newlyPaid, updated)
+		}
+	}
+	return newlyPaid
+}
+
+// 【功能】内部汇总订单全部多链分笔存款并根据 allowSettle 决定进入 confirming / underpaid / paid 状态及触发归集
+func (s *Store) recomputeOrderProgressLocked(merchantOrderNo string, allowSettle bool, now int64) (CryptoOrder, bool) {
+	ord, ok := s.getOrderByMerchantNoLocked(merchantOrderNo)
+	if !ok {
+		return CryptoOrder{}, false
+	}
+
+	baseUSD, _ := decimal.NewFromString(ord.BaseAmountUSD)
+	confirmedUSD, _ := decimal.NewFromString(ord.ConfirmedTotalUSD)
+	unconfirmedUSD, _ := decimal.NewFromString(ord.UnconfirmedTotalUSD)
+	tol := decimal.RequireFromString(SettlementToleranceUSD)
+
+	hasRiskOnly := len(ord.Deposits) > 0 && confirmedUSD.IsZero() && unconfirmedUSD.IsZero()
+	isEnough := confirmedUSD.Add(tol).GreaterThanOrEqual(baseUSD)
+	overpaid := confirmedUSD.Sub(baseUSD)
+	if overpaid.LessThanOrEqual(tol) {
+		overpaid = decimal.Zero
+	}
+	overpaidStr := overpaid.Round(2).StringFixed(2)
+
+	if ord.Status == "paid" {
+		if confirmedUSD.IsPositive() {
+			paidStr := formatCleanUSD(confirmedUSD)
+			sweepSt := ord.SweepStatus
+			if ord.Mode == string(ModeHDXPub) {
+				_, _ = s.db.Exec(
+					`UPDATE crypto_order_deposits
+					 SET status = 'settled',
+					     sweep_status = CASE WHEN sweep_status = 'pending' THEN 'ready_to_sweep' ELSE sweep_status END,
+					     updated_at = ?
+					 WHERE order_id = ? AND status = 'confirmed' AND risk_status = 'allow'`,
+					now, ord.OrderID,
+				)
+				if sweepSt == "" || sweepSt == "awaiting_deposit" || sweepSt == "swept" {
+					sweepSt = "ready_to_sweep"
+				}
+			}
+			_, _ = s.db.Exec(
+				`UPDATE crypto_orders SET paid_amount_usd = ?, overpaid_usd = ?, sweep_status = ?, updated_at = ? WHERE order_id = ?`,
+				paidStr, overpaidStr, sweepSt, now, ord.OrderID,
+			)
+			refreshed, _ := s.getOrderByMerchantNoLocked(merchantOrderNo)
+			return refreshed, false
+		}
+		return ord, false
+	}
+
+	if allowSettle && isEnough {
+		paidStr := formatCleanUSD(confirmedUSD)
+		sweepSt := ord.SweepStatus
+		if ord.Mode == string(ModeHDXPub) {
+			sweepSt = "ready_to_sweep"
+			_, _ = s.db.Exec(
+				`UPDATE crypto_order_deposits
+				 SET status = 'settled',
+				     sweep_status = CASE WHEN sweep_status = 'pending' THEN 'ready_to_sweep' ELSE sweep_status END,
+				     updated_at = ?
+				 WHERE order_id = ? AND status IN ('confirmed', 'settled') AND risk_status = 'allow'`,
+				now, ord.OrderID,
+			)
+		}
+		_, _ = s.db.Exec(
+			`UPDATE crypto_orders
+			 SET status = 'paid', paid_amount_usd = ?, overpaid_usd = ?, sweep_status = ?, paid_at = ?, updated_at = ?
+			 WHERE order_id = ?`,
+			paidStr, overpaidStr, sweepSt, now, now, ord.OrderID,
+		)
+		refreshed, _ := s.getOrderByMerchantNoLocked(merchantOrderNo)
+		return refreshed, true
+	}
+
+	nextStatus := ord.Status
+	if unconfirmedUSD.IsPositive() {
+		nextStatus = "confirming"
+	} else if confirmedUSD.IsPositive() {
+		if isEnough {
+			nextStatus = "confirming"
+		} else {
+			nextStatus = "underpaid"
+		}
+	} else if hasRiskOnly {
+		nextStatus = "risk_blocked"
+	} else if ord.Status != "expired" {
+		nextStatus = "pending"
+	}
+
+	paidPreview := ""
+	if confirmedUSD.IsPositive() {
+		paidPreview = formatCleanUSD(confirmedUSD)
+	}
+	_, _ = s.db.Exec(
+		`UPDATE crypto_orders SET status = ?, paid_amount_usd = ?, overpaid_usd = ?, updated_at = ? WHERE order_id = ?`,
+		nextStatus, paidPreview, overpaidStr, now, ord.OrderID,
+	)
+	refreshed, _ := s.getOrderByMerchantNoLocked(merchantOrderNo)
+	return refreshed, false
 }
 
 // 【功能】列出待投递或需重试异步 Webhook 的已支付订单
@@ -665,7 +1360,7 @@ func (s *Store) ListPendingWebhooks() ([]CryptoOrder, error) {
 		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
 		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,
 		        detected_chain_id, detected_network, detected_token, tx_hash, log_index,
-		        from_address, paid_amount_usd, confirmations, required_confirmations,
+		        from_address, paid_amount_usd, overpaid_usd, confirmations, required_confirmations,
 		        explorer_url, webhook_delivered, webhook_attempts, sweep_status,
 		        sweep_tx_hash, gas_topup_attempts, expires_at, paid_at, created_at, updated_at
 		 FROM crypto_orders
@@ -681,6 +1376,9 @@ func (s *Store) ListPendingWebhooks() ([]CryptoOrder, error) {
 		if ord, ok := scanOrderRows(rows); ok {
 			out = append(out, ord)
 		}
+	}
+	for i := range out {
+		s.populateOrderDepositsLocked(&out[i])
 	}
 	return out, nil
 }
@@ -707,47 +1405,91 @@ func (s *Store) MarkWebhookAttempt(orderID string, delivered bool) {
 	)
 }
 
-// 【功能】列出处于待归集状态的 HD 子地址订单
-func (s *Store) ListSweepableOrders() ([]CryptoOrder, error) {
+type SweepTargetBucket struct {
+	OrderID          string
+	MerchantOrderNo  string
+	DerivationIndex  int
+	DepositAddress   string
+	ChainID          int64
+	Network          string
+	TokenSymbol      string
+	TokenAddress     string
+	GasTopupAttempts int
+}
+
+// 【功能】按（子地址 + 链 + 代币合约）维度聚合所有已结算待归集的 HD 多链收款桶
+func (s *Store) ListSweepableBuckets() ([]SweepTargetBucket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(
-		`SELECT order_id, merchant_order_no, mode, derivation_index, deposit_address,
-		        base_amount_usd, pay_amount_usd, amount_cny, notify_url, status,
-		        detected_chain_id, detected_network, detected_token, tx_hash, log_index,
-		        from_address, paid_amount_usd, confirmations, required_confirmations,
-		        explorer_url, webhook_delivered, webhook_attempts, sweep_status,
-		        sweep_tx_hash, gas_topup_attempts, expires_at, paid_at, created_at, updated_at
-		 FROM crypto_orders
-		 WHERE status = 'paid' AND mode = 'hd_xpub' AND sweep_status IN ('ready_to_sweep', 'gas_topped_up')`,
+		`SELECT order_id, merchant_order_no, derivation_index, deposit_address,
+		        chain_id, network, token_symbol, token_address, MAX(gas_topup_attempts)
+		 FROM crypto_order_deposits
+		 WHERE derivation_index >= 0
+		   AND risk_status = 'allow'
+		   AND status = 'settled'
+		   AND sweep_status IN ('ready_to_sweep', 'gas_topped_up')
+		 GROUP BY order_id, chain_id, LOWER(token_address)
+		 ORDER BY MIN(updated_at) ASC`,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []CryptoOrder
+	var out []SweepTargetBucket
 	for rows.Next() {
-		if ord, ok := scanOrderRows(rows); ok {
-			out = append(out, ord)
+		var b SweepTargetBucket
+		if err := rows.Scan(
+			&b.OrderID, &b.MerchantOrderNo, &b.DerivationIndex, &b.DepositAddress,
+			&b.ChainID, &b.Network, &b.TokenSymbol, &b.TokenAddress, &b.GasTopupAttempts,
+		); err == nil {
+			out = append(out, b)
 		}
 	}
 	return out, nil
 }
 
-// 【功能】更新 HD 子地址订单的补 Gas 或归集交易状态
-func (s *Store) UpdateSweepState(orderID, sweepStatus, sweepTxHash string, incGasAttempt bool) {
+// 【功能】更新指定（订单 + 链 + 代币合约）收款桶的补 Gas 或归集完成状态，并同步父订单归集总状态
+func (s *Store) UpdateBucketSweepState(orderID string, chainID int64, tokenAddress, sweepStatus, sweepTxHash string, incGasAttempt bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().Unix()
 	inc := 0
 	if incGasAttempt {
 		inc = 1
 	}
 	_, _ = s.db.Exec(
+		`UPDATE crypto_order_deposits
+		 SET sweep_status = ?,
+		     sweep_tx_hash = CASE WHEN ? != '' THEN ? ELSE sweep_tx_hash END,
+		     gas_topup_attempts = gas_topup_attempts + ?,
+		     updated_at = ?
+		 WHERE order_id = ? AND chain_id = ? AND LOWER(token_address) = LOWER(?)
+		   AND status = 'settled' AND sweep_status IN ('ready_to_sweep', 'gas_topped_up')`,
+		sweepStatus, sweepTxHash, sweepTxHash, inc, now, orderID, chainID, tokenAddress,
+	)
+
+	var remaining int
+	_ = s.db.QueryRow(
+		`SELECT COUNT(*) FROM crypto_order_deposits
+		 WHERE order_id = ? AND status = 'settled' AND risk_status = 'allow' AND sweep_status != 'swept'`,
+		orderID,
+	).Scan(&remaining)
+
+	orderSweep := sweepStatus
+	if remaining == 0 && sweepStatus == "swept" {
+		orderSweep = "swept"
+	} else if remaining > 0 && sweepStatus == "swept" {
+		orderSweep = "ready_to_sweep"
+	}
+	_, _ = s.db.Exec(
 		`UPDATE crypto_orders
-		 SET sweep_status = ?, sweep_tx_hash = CASE WHEN ? != '' THEN ? ELSE sweep_tx_hash END,
-		     gas_topup_attempts = gas_topup_attempts + ?, updated_at = ?
+		 SET sweep_status = ?,
+		     sweep_tx_hash = CASE WHEN ? != '' THEN ? ELSE sweep_tx_hash END,
+		     gas_topup_attempts = gas_topup_attempts + ?,
+		     updated_at = ?
 		 WHERE order_id = ?`,
-		sweepStatus, sweepTxHash, sweepTxHash, inc, time.Now().Unix(), orderID,
+		orderSweep, sweepTxHash, sweepTxHash, inc, now, orderID,
 	)
 }
 
@@ -792,16 +1534,23 @@ func formatCleanUSD(d decimal.Decimal) string {
 func scanOrderRow(row *sql.Row) (CryptoOrder, bool) {
 	var o CryptoOrder
 	var delivered int
+	var confs, reqConfs int64
 	err := row.Scan(
 		&o.OrderID, &o.MerchantOrderNo, &o.Mode, &o.DerivationIndex, &o.DepositAddress,
 		&o.BaseAmountUSD, &o.PayAmountUSD, &o.AmountCNY, &o.NotifyURL, &o.Status,
 		&o.DetectedChainID, &o.DetectedNetwork, &o.DetectedToken, &o.TxHash, &o.LogIndex,
-		&o.FromAddress, &o.PaidAmountUSD, &o.Confirmations, &o.RequiredConfirmations,
+		&o.FromAddress, &o.PaidAmountUSD, &o.OverpaidUSD, &confs, &reqConfs,
 		&o.ExplorerURL, &delivered, &o.WebhookAttempts, &o.SweepStatus,
 		&o.SweepTxHash, &o.GasTopupAttempts, &o.ExpiresAt, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt,
 	)
 	if err != nil {
 		return CryptoOrder{}, false
+	}
+	if confs > 0 {
+		o.Confirmations = uint64(confs)
+	}
+	if reqConfs > 0 {
+		o.RequiredConfirmations = uint64(reqConfs)
 	}
 	o.WebhookDelivered = delivered == 1
 	return o, true
@@ -811,16 +1560,23 @@ func scanOrderRow(row *sql.Row) (CryptoOrder, bool) {
 func scanOrderRows(rows *sql.Rows) (CryptoOrder, bool) {
 	var o CryptoOrder
 	var delivered int
+	var confs, reqConfs int64
 	err := rows.Scan(
 		&o.OrderID, &o.MerchantOrderNo, &o.Mode, &o.DerivationIndex, &o.DepositAddress,
 		&o.BaseAmountUSD, &o.PayAmountUSD, &o.AmountCNY, &o.NotifyURL, &o.Status,
 		&o.DetectedChainID, &o.DetectedNetwork, &o.DetectedToken, &o.TxHash, &o.LogIndex,
-		&o.FromAddress, &o.PaidAmountUSD, &o.Confirmations, &o.RequiredConfirmations,
+		&o.FromAddress, &o.PaidAmountUSD, &o.OverpaidUSD, &confs, &reqConfs,
 		&o.ExplorerURL, &delivered, &o.WebhookAttempts, &o.SweepStatus,
 		&o.SweepTxHash, &o.GasTopupAttempts, &o.ExpiresAt, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt,
 	)
 	if err != nil {
 		return CryptoOrder{}, false
+	}
+	if confs > 0 {
+		o.Confirmations = uint64(confs)
+	}
+	if reqConfs > 0 {
+		o.RequiredConfirmations = uint64(reqConfs)
 	}
 	o.WebhookDelivered = delivered == 1
 	return o, true
